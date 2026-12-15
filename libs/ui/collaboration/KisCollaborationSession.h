@@ -94,8 +94,8 @@ public:
      * if the image is idle. Normally it happens automatically, the
      * function is mostly useful for testing.
      *
-     * @return false if the image is busy and the synchronization has
-     *         been postponed
+     * @return false if the image is busy or a synchronization is already
+     *         running, the synchronization is postponed then
      */
     bool synchronize();
 

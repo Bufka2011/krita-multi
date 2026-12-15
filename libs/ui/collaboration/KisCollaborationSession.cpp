@@ -153,7 +153,11 @@ KisCollaborationSession::KisCollaborationSession(const QString &userName, QObjec
 {
     m_d->userName = userName;
 
-    connect(&m_d->synchronizeCompressor, SIGNAL(timeout()), SLOT(slotSynchronize()));
+    /**
+     * Saving a node for the others runs a nested event loop, so the
+     * synchronization never runs inside the compressor itself
+     */
+    connect(&m_d->synchronizeCompressor, SIGNAL(timeout()), SLOT(slotSynchronize()), Qt::QueuedConnection);
     connect(&m_d->cursorCompressor, SIGNAL(timeout()), SLOT(slotSendCursor()));
 }
 
@@ -597,7 +601,13 @@ void KisCollaborationSession::slotSynchronize()
 
 bool KisCollaborationSession::synchronize()
 {
-    if (!m_d->isActive || !m_d->document || m_d->isSynchronizing) return true;
+    if (!m_d->isActive || !m_d->document) return true;
+
+    // called from the nested event loop of the running synchronization
+    if (m_d->isSynchronizing) {
+        m_d->synchronizeCompressor.start();
+        return false;
+    }
 
     KisImageSP image = m_d->document->image();
     if (!image->tryBarrierLock()) {
