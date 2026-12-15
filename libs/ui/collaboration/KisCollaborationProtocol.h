@@ -45,13 +45,17 @@ enum MessageType : quint8 {
     /// client -> host and host -> clients: quint32 peerId, bool visible, QPointF imagePos
     Cursor,
     /**
-     * client -> host and host -> clients: quint32 peerId, quint32 count,
-     * then for every patch QRect imageRect, QSize size, QByteArray pixels.
-     * The pixels are compressed QImage::Format_ARGB32 data in sRGB, the
-     * patch is drawn over the image to show a stroke still being painted.
+     * client -> host and host -> clients: quint32 peerId, quint32 stroke,
+     * quint32 count, then for every patch QRect imageRect, QSize size,
+     * QByteArray pixels. The pixels are compressed QImage::Format_ARGB32
+     * data in sRGB, they replace the image pixels to show a stroke still
+     * being painted. The strokes of a user have increasing numbers.
      */
     StrokePreview,
-    /// client -> host and host -> clients: quint32 peerId, the stroke has been sent as an Update
+    /**
+     * client -> host and host -> clients: quint32 peerId, quint32 stroke,
+     * the stroke and the ones before it have been sent as Updates
+     */
     StrokePreviewEnd
 };
 

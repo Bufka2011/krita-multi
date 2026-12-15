@@ -10,6 +10,7 @@
 #include <QHash>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QPainter>
 #include <QSet>
 #include <QMap>
 #include <QRegion>
@@ -56,8 +57,16 @@ const qint64 MaxPreviewPixels = 4 * 1024 * 1024;
 /// the region of a preview is simplified to its bounds if it has more rects
 const int MaxPreviewRects = 16;
 
+/// the previews of a user cover at most 16 megapixels, 64 MiB
+const int MaxPreviewTiles = 256;
+
 /// the preview of a finished stroke stays until the image shows the stroke itself
 const int StrokePreviewClearDelay = 200;
+
+int divideFloor(int value, int divisor)
+{
+    return value >= 0 ? value / divisor : -((-value + divisor - 1) / divisor);
+}
 
 struct IncomingUpdate {
     quint32 authorId;
@@ -180,13 +189,15 @@ struct KisCollaborationSession::Private
     bool painting {false};
     /// the preview of the current stroke has been sent to the others
     bool strokePreviewSent {false};
-    /// the image area changed since the last preview or synchronization
-    QRegion strokePreviewRegion;
+    /// the number of the current or the last stroke whose preview has been sent
+    quint32 strokeNumber {0};
+    /// the image area changed since the last preview sent to the user with the id
+    QHash<quint32, QRegion> strokePreviewRegions;
 
-    /// the users whose preview should end after their received updates are applied
-    QSet<quint32> pendingStrokePreviewEnds;
-    /// the users whose finished stroke is shown, their preview is cleared soon
-    QSet<quint32> finishedStrokePreviews;
+    /// the last strokes whose preview should end after the received updates are applied
+    QHash<quint32, quint32> pendingStrokePreviewEnds;
+    /// the last strokes that are shown in the image, their preview is cleared soon
+    QHash<quint32, quint32> finishedStrokePreviews;
     QTimer strokePreviewClearTimer;
 
     KisCollaborationConnection *connectionForPeer(quint32 peerId) const {
@@ -498,7 +509,10 @@ void KisCollaborationSession::slotMessageReceived(const QByteArray &message)
             receiveStrokePreview(peerId, message.mid(stream.device()->pos()));
 
         } else if (type == StrokePreviewEnd && m_d->welcomedPeers.contains(peerId)) {
-            receiveStrokePreviewEnd(peerId);
+            quint32 unusedId = 0;
+            quint32 stroke = 0;
+            stream >> unusedId >> stroke;
+            receiveStrokePreviewEnd(peerId, stroke);
         }
 
         return;
@@ -610,8 +624,9 @@ void KisCollaborationSession::slotMessageReceived(const QByteArray &message)
 
     } else if (type == StrokePreviewEnd && m_d->isActive) {
         quint32 authorId = 0;
-        stream >> authorId;
-        receiveStrokePreviewEnd(authorId);
+        quint32 stroke = 0;
+        stream >> authorId >> stroke;
+        receiveStrokePreviewEnd(authorId, stroke);
     }
 }
 
@@ -641,6 +656,7 @@ void KisCollaborationSession::slotConnectionClosed(const QString &errorString)
     m_d->peers.remove(peerId);
     m_d->pendingStrokePreviewEnds.remove(peerId);
     m_d->finishedStrokePreviews.remove(peerId);
+    m_d->strokePreviewRegions.remove(peerId);
 
     if (wasWelcomed) {
         const QByteArray message = createMessage(PeerLeft, peerId);
@@ -682,7 +698,9 @@ void KisCollaborationSession::slotRequestSynchronization()
 void KisCollaborationSession::slotImageUpdated(const QRect &rect)
 {
     if (m_d->painting || m_d->strokePreviewSent) {
-        m_d->strokePreviewRegion += rect;
+        Q_FOREACH (quint32 targetId, strokePreviewTargets()) {
+            m_d->strokePreviewRegions[targetId] += rect;
+        }
     }
     slotRequestSynchronization();
 }
@@ -692,36 +710,25 @@ void KisCollaborationSession::setPainting(bool painting)
     m_d->painting = painting;
 }
 
-void KisCollaborationSession::sendStrokePreview()
+QList<quint32> KisCollaborationSession::strokePreviewTargets() const
 {
-    if ((!m_d->painting && !m_d->strokePreviewSent) || m_d->strokePreviewRegion.isEmpty()) return;
+    QList<quint32> targets;
 
-    QList<KisCollaborationConnection*> connections;
     if (m_d->isHost) {
-        Q_FOREACH (quint32 peerId, m_d->welcomedPeers) {
-            connections.append(m_d->connectionForPeer(peerId));
-        }
+        targets = m_d->welcomedPeers.values();
     } else if (m_d->hostConnection) {
-        connections.append(m_d->hostConnection);
+        targets.append(HostPeerId);
     }
+    return targets;
+}
 
-    if (connections.isEmpty()) {
-        m_d->strokePreviewRegion = QRegion();
-        return;
-    }
+KisCollaborationConnection *KisCollaborationSession::connectionForTarget(quint32 peerId) const
+{
+    return m_d->isHost ? m_d->connectionForPeer(peerId) : m_d->hostConnection;
+}
 
-    // a slow connection gets fewer and bigger previews instead of a backlog
-    Q_FOREACH (KisCollaborationConnection *connection, connections) {
-        if (connection->pendingBytes() > MaxPendingPreviewBytes) return;
-    }
-
-    KisImageSP image = m_d->document->image();
-    const QRegion region = m_d->strokePreviewRegion.intersected(image->bounds());
-    m_d->strokePreviewRegion = QRegion();
-    m_d->strokePreviewSent = true;
-
-    if (region.isEmpty()) return;
-
+QByteArray KisCollaborationSession::createStrokePreviewMessage(const QRegion &region) const
+{
     QVector<QRect> rects;
     if (region.rectCount() > MaxPreviewRects) {
         rects.append(region.boundingRect());
@@ -731,16 +738,17 @@ void KisCollaborationSession::sendStrokePreview()
         }
     }
 
+    KisImageSP image = m_d->document->image();
+
     /**
      * A stroke with the instant preview is painted on a smaller copy of
      * the image first, the preview is sent in that smaller size then.
      */
     const int lod = image->currentLevelOfDetail();
 
-    QByteArray patchesData;
-    QDataStream stream(&patchesData, QIODevice::WriteOnly);
+    QByteArray message = createMessage(StrokePreview, m_d->localId, m_d->strokeNumber, quint32(rects.size()));
+    QDataStream stream(&message, QIODevice::WriteOnly | QIODevice::Append);
     stream.setVersion(StreamVersion);
-    stream << quint32(rects.size());
 
     qint64 pixelsCount = 0;
 
@@ -749,7 +757,7 @@ void KisCollaborationSession::sendStrokePreview()
             KisLodTransformBase::scaledRect(KisLodTransformBase::alignedRect(rect, lod), lod) : rect;
 
         pixelsCount += qint64(deviceRect.width()) * deviceRect.height();
-        if (pixelsCount > MaxPreviewPixels) return;
+        if (pixelsCount > MaxPreviewPixels) return QByteArray();
 
         const QImage pixels =
             image->projection()->convertToQImage(0, deviceRect.x(), deviceRect.y(),
@@ -763,52 +771,82 @@ void KisCollaborationSession::sendStrokePreview()
                << qCompress(bytes, 1);
     }
 
-    QByteArray message = createMessage(StrokePreview, m_d->localId);
-    message.append(patchesData);
+    return message;
+}
 
-    Q_FOREACH (KisCollaborationConnection *connection, connections) {
-        connection->sendMessage(message);
+void KisCollaborationSession::sendStrokePreview()
+{
+    if (!m_d->painting && !m_d->strokePreviewSent) return;
+
+    const QRect imageBounds = m_d->document->image()->bounds();
+
+    // the users usually wait for the same area, it is read only once then
+    QRegion lastRegion;
+    QByteArray lastMessage;
+
+    Q_FOREACH (quint32 targetId, strokePreviewTargets()) {
+        const QRegion region = m_d->strokePreviewRegions.value(targetId).intersected(imageBounds);
+        KisCollaborationConnection *connection = connectionForTarget(targetId);
+
+        // a slow connection gets fewer and bigger previews instead of a backlog
+        if (region.isEmpty() || connection->pendingBytes() > MaxPendingPreviewBytes) continue;
+
+        m_d->strokePreviewRegions.remove(targetId);
+
+        if (!m_d->strokePreviewSent) {
+            m_d->strokePreviewSent = true;
+            m_d->strokeNumber++;
+        }
+
+        if (region != lastRegion || lastMessage.isEmpty()) {
+            lastRegion = region;
+            lastMessage = createStrokePreviewMessage(region);
+        }
+
+        // a too big preview is skipped, the finished stroke is sent anyway
+        if (!lastMessage.isEmpty()) {
+            connection->sendMessage(lastMessage);
+        }
     }
 }
 
 void KisCollaborationSession::sendStrokePreviewEnd()
 {
+    m_d->strokePreviewRegions.clear();
+
     if (!m_d->strokePreviewSent) return;
 
     m_d->strokePreviewSent = false;
-    const QByteArray message = createMessage(StrokePreviewEnd, m_d->localId);
+    const QByteArray message = createMessage(StrokePreviewEnd, m_d->localId, m_d->strokeNumber);
 
-    if (m_d->isHost) {
-        Q_FOREACH (quint32 peerId, m_d->welcomedPeers) {
-            m_d->connectionForPeer(peerId)->sendMessage(message);
-        }
-    } else if (m_d->hostConnection) {
-        m_d->hostConnection->sendMessage(message);
+    Q_FOREACH (quint32 targetId, strokePreviewTargets()) {
+        connectionForTarget(targetId)->sendMessage(message);
     }
 }
 
-void KisCollaborationSession::receiveStrokePreview(quint32 authorId, const QByteArray &patchesData)
+void KisCollaborationSession::receiveStrokePreview(quint32 authorId, const QByteArray &previewData)
 {
     if (!m_d->peers.contains(authorId)) return;
 
-    QDataStream stream(patchesData);
+    QDataStream stream(previewData);
     stream.setVersion(StreamVersion);
 
+    quint32 stroke = 0;
     quint32 count = 0;
-    stream >> count;
+    stream >> stroke >> count;
 
-    QList<StrokePreviewPatch> patches;
+    QList<QPair<QRect, QImage>> patches;
 
     for (quint32 i = 0; i < count && stream.status() == QDataStream::Ok; i++) {
-        StrokePreviewPatch patch;
+        QRect rect;
         QSize size;
         QByteArray compressedPixels;
-        stream >> patch.rect >> size >> compressedPixels;
+        stream >> rect >> size >> compressedPixels;
 
         const qint64 bytesCount = qint64(size.width()) * size.height() * 4;
 
         // qUncompress() starts with allocating the size written in the data
-        if (stream.status() != QDataStream::Ok || size.isEmpty() ||
+        if (stream.status() != QDataStream::Ok || size.isEmpty() || rect.isEmpty() ||
             bytesCount > MaxPreviewPixels * 4 || compressedPixels.size() < 4 ||
             qFromBigEndian<quint32>(reinterpret_cast<const uchar*>(compressedPixels.constData())) != bytesCount) {
 
@@ -819,35 +857,63 @@ void KisCollaborationSession::receiveStrokePreview(quint32 authorId, const QByte
         const QByteArray pixels = qUncompress(compressedPixels);
         if (pixels.size() != bytesCount) return;
 
-        patch.image = QImage(size, QImage::Format_ARGB32);
-        memcpy(patch.image.bits(), pixels.constData(), pixels.size());
-        patches.append(patch);
+        QImage image(size, QImage::Format_ARGB32);
+        memcpy(image.bits(), pixels.constData(), pixels.size());
+        patches.append(qMakePair(rect, image.convertToFormat(QImage::Format_ARGB32_Premultiplied)));
     }
 
     if (stream.status() != QDataStream::Ok) return;
 
-    Peer &peer = m_d->peers[authorId];
+    StrokePreviewTiles &tiles = m_d->peers[authorId].strokePreview;
 
-    // a new stroke has started, the previous one is in the image already
-    if (m_d->finishedStrokePreviews.remove(authorId)) {
-        peer.strokePreview.clear();
-    }
+    for (int i = 0; i < patches.size(); i++) {
+        const QRect &rect = patches[i].first;
+        const QImage &image = patches[i].second;
 
-    Q_FOREACH (const StrokePreviewPatch &patch, patches) {
-        // the older patches covered by the new one would never be seen again
-        for (int i = peer.strokePreview.size() - 1; i >= 0; i--) {
-            if (patch.rect.contains(peer.strokePreview[i].rect)) {
-                peer.strokePreview.removeAt(i);
+        const int firstColumn = divideFloor(rect.left(), StrokePreviewTileSize);
+        const int lastColumn = divideFloor(rect.right(), StrokePreviewTileSize);
+        const int firstRow = divideFloor(rect.top(), StrokePreviewTileSize);
+        const int lastRow = divideFloor(rect.bottom(), StrokePreviewTileSize);
+
+        for (int row = firstRow; row <= lastRow; row++) {
+            for (int column = firstColumn; column <= lastColumn; column++) {
+                const QPair<int, int> key(column, row);
+
+                if (!tiles.contains(key)) {
+                    // the memory for the previews of a user is limited, the finished strokes come anyway
+                    if (tiles.size() >= MaxPreviewTiles) continue;
+
+                    StrokePreviewTile tile;
+                    tile.rect = QRect(column * StrokePreviewTileSize, row * StrokePreviewTileSize,
+                                      StrokePreviewTileSize, StrokePreviewTileSize);
+                    tile.image = QImage(tile.rect.size(), QImage::Format_ARGB32_Premultiplied);
+                    tile.image.fill(Qt::transparent);
+                    tiles.insert(key, tile);
+                }
+
+                StrokePreviewTile &tile = tiles[key];
+                const QRect changedRect = rect & tile.rect;
+
+                // the new pixels replace the old ones, the transparent ones too
+                QPainter gc(&tile.image);
+                gc.setCompositionMode(QPainter::CompositionMode_Source);
+                gc.setRenderHint(QPainter::SmoothPixmapTransform);
+                gc.translate(-tile.rect.topLeft());
+                gc.setClipRect(changedRect);
+                gc.drawImage(QRectF(rect), image);
+                gc.end();
+
+                tile.coverage += changedRect;
+                tile.stroke = stroke;
             }
         }
-        peer.strokePreview.append(patch);
     }
 
     Q_EMIT sigStrokePreviewsChanged();
 
     if (m_d->isHost) {
         QByteArray relayed = createMessage(StrokePreview, authorId);
-        relayed.append(patchesData);
+        relayed.append(previewData);
 
         Q_FOREACH (quint32 peerId, m_d->welcomedPeers) {
             if (peerId == authorId) continue;
@@ -861,7 +927,7 @@ void KisCollaborationSession::receiveStrokePreview(quint32 authorId, const QByte
     }
 }
 
-void KisCollaborationSession::receiveStrokePreviewEnd(quint32 authorId)
+void KisCollaborationSession::receiveStrokePreviewEnd(quint32 authorId, quint32 stroke)
 {
     /**
      * The finished stroke has been sent before the end of its preview,
@@ -869,19 +935,19 @@ void KisCollaborationSession::receiveStrokePreviewEnd(quint32 authorId)
      */
     Q_FOREACH (const IncomingUpdate &incoming, m_d->incomingUpdates) {
         if (incoming.authorId == authorId) {
-            m_d->pendingStrokePreviewEnds.insert(authorId);
+            m_d->pendingStrokePreviewEnds[authorId] = qMax(stroke, m_d->pendingStrokePreviewEnds.value(authorId));
             return;
         }
     }
 
-    finishStrokePreview(authorId);
+    finishStrokePreview(authorId, stroke);
 }
 
-void KisCollaborationSession::finishStrokePreview(quint32 authorId)
+void KisCollaborationSession::finishStrokePreview(quint32 authorId, quint32 stroke)
 {
     // the others get the end after the stroke itself, like the host has applied them
     if (m_d->isHost) {
-        const QByteArray message = createMessage(StrokePreviewEnd, authorId);
+        const QByteArray message = createMessage(StrokePreviewEnd, authorId, stroke);
 
         Q_FOREACH (quint32 peerId, m_d->welcomedPeers) {
             if (peerId != authorId) {
@@ -892,15 +958,25 @@ void KisCollaborationSession::finishStrokePreview(quint32 authorId)
 
     if (!m_d->peers.contains(authorId)) return;
 
-    m_d->finishedStrokePreviews.insert(authorId);
+    m_d->finishedStrokePreviews[authorId] = qMax(stroke, m_d->finishedStrokePreviews.value(authorId));
     m_d->strokePreviewClearTimer.start();
 }
 
 void KisCollaborationSession::slotClearFinishedStrokePreviews()
 {
-    Q_FOREACH (quint32 authorId, m_d->finishedStrokePreviews) {
-        if (m_d->peers.contains(authorId)) {
-            m_d->peers[authorId].strokePreview.clear();
+    for (QHash<quint32, quint32>::const_iterator it = m_d->finishedStrokePreviews.constBegin();
+         it != m_d->finishedStrokePreviews.constEnd(); ++it) {
+
+        if (!m_d->peers.contains(it.key())) continue;
+
+        // a newer stroke may be painted already, its preview stays
+        StrokePreviewTiles &tiles = m_d->peers[it.key()].strokePreview;
+        for (StrokePreviewTiles::iterator tile = tiles.begin(); tile != tiles.end();) {
+            if (tile->stroke <= it.value()) {
+                tile = tiles.erase(tile);
+            } else {
+                ++tile;
+            }
         }
     }
     m_d->finishedStrokePreviews.clear();
@@ -934,7 +1010,6 @@ bool KisCollaborationSession::synchronize()
     }
 
     m_d->isSynchronizing = true;
-    m_d->strokePreviewRegion = QRegion();
     QStringList failedNodes;
 
     /**
@@ -1001,11 +1076,12 @@ bool KisCollaborationSession::synchronize()
     image->unlock();
 
     // the strokes of these users are in the image now
-    const QSet<quint32> pendingStrokePreviewEnds = m_d->pendingStrokePreviewEnds;
+    const QHash<quint32, quint32> pendingStrokePreviewEnds = m_d->pendingStrokePreviewEnds;
     m_d->pendingStrokePreviewEnds.clear();
 
-    Q_FOREACH (quint32 authorId, pendingStrokePreviewEnds) {
-        receiveStrokePreviewEnd(authorId);
+    for (QHash<quint32, quint32>::const_iterator it = pendingStrokePreviewEnds.constBegin();
+         it != pendingStrokePreviewEnds.constEnd(); ++it) {
+        receiveStrokePreviewEnd(it.key(), it.value());
     }
 
     if (m_d->isHost && !m_d->joiningPeers.isEmpty()) {
@@ -1248,7 +1324,7 @@ void KisCollaborationSession::endSession()
     m_d->pendingStrokePreviewEnds.clear();
     m_d->finishedStrokePreviews.clear();
     m_d->strokePreviewClearTimer.stop();
-    m_d->strokePreviewRegion = QRegion();
+    m_d->strokePreviewRegions.clear();
     m_d->strokePreviewSent = false;
 
     if (m_d->document) {

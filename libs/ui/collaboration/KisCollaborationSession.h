@@ -8,10 +8,13 @@
 #define KISCOLLABORATIONSESSION_H
 
 #include <QColor>
+#include <QHash>
 #include <QImage>
 #include <QObject>
+#include <QPair>
 #include <QPointer>
 #include <QPointF>
+#include <QRegion>
 #include <QScopedPointer>
 
 #include <kritaui_export.h>
@@ -19,6 +22,7 @@
 #include "KisCollaborationActionCommand.h"
 
 class KisDocument;
+class KisCollaborationConnection;
 struct KisCollaborationChange;
 
 /**
@@ -39,13 +43,27 @@ class KRITAUI_EXPORT KisCollaborationSession : public QObject
 {
     Q_OBJECT
 public:
-    /// A piece of a stroke another user is still painting
-    struct StrokePreviewPatch {
-        /// the image pixels covered by the patch
+    /// The size of a StrokePreviewTile in image pixels
+    static const int StrokePreviewTileSize = 256;
+
+    /**
+     * A square piece of the image with the latest pixels of the strokes
+     * another user is still painting. The pixels replace the pixels of
+     * the image, the transparent ones show the canvas background.
+     */
+    struct StrokePreviewTile {
+        /// the image area of the tile
         QRect rect;
-        /// sRGB pixels, smaller than the rect if the stroke uses the instant preview
+        /// the image pixels of the tile covered by the strokes
+        QRegion coverage;
+        /// sRGB pixels in QImage::Format_ARGB32_Premultiplied
         QImage image;
+        /// the number of the latest stroke painted on the tile
+        quint32 stroke {0};
     };
+
+    /// the tiles by their column and row
+    typedef QHash<QPair<int, int>, StrokePreviewTile> StrokePreviewTiles;
 
     struct Peer {
         quint32 id {0};
@@ -53,8 +71,8 @@ public:
         QColor color;
         bool cursorVisible {false};
         QPointF cursorPosition;
-        /// the stroke being painted, drawn over the image in the order of the patches
-        QList<StrokePreviewPatch> strokePreview;
+        /// the strokes being painted
+        StrokePreviewTiles strokePreview;
     };
 
 public:
@@ -174,11 +192,14 @@ private:
     void flushQueuedChanges();
     void handleChange(KisCollaborationChange *change, KisCollaborationActionDataSP action, const QString &actionName);
     void sendUpdate(const KisCollaborationUpdate &update);
+    QList<quint32> strokePreviewTargets() const;
+    KisCollaborationConnection *connectionForTarget(quint32 peerId) const;
+    QByteArray createStrokePreviewMessage(const QRegion &region) const;
     void sendStrokePreview();
     void sendStrokePreviewEnd();
-    void receiveStrokePreview(quint32 authorId, const QByteArray &patchesData);
-    void receiveStrokePreviewEnd(quint32 authorId);
-    void finishStrokePreview(quint32 authorId);
+    void receiveStrokePreview(quint32 authorId, const QByteArray &previewData);
+    void receiveStrokePreviewEnd(quint32 authorId, quint32 stroke);
+    void finishStrokePreview(quint32 authorId, quint32 stroke);
     void installUndoStore();
     void closeConnections();
     void endWhenReceivedUpdatesApplied();

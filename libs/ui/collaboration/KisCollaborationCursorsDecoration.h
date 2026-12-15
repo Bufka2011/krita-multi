@@ -25,6 +25,10 @@ public:
 
 protected:
     void drawDecoration(QPainter &gc, const QRectF &updateArea, const KisCoordinatesConverter *converter, KisCanvas2 *canvas) override;
+
+private:
+    QBrush m_checkersBrush;
+    bool m_scrollCheckers {false};
 };
 
 #endif // KISCOLLABORATIONCURSORSDECORATION_H
