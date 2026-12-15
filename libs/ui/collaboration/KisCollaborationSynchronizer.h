@@ -19,6 +19,28 @@
 class KisDocument;
 
 /**
+ * A change of the document made by the local user
+ */
+struct KRITAUI_EXPORT KisCollaborationChange
+{
+    /// the update that makes the change, it is sent to the others
+    KisCollaborationUpdate forward;
+
+    /// the update that reverts the change
+    KisCollaborationUpdate reverse;
+
+    /// the nodes saved into the updates by KisCollaborationSynchronizer::saveNodes()
+    KisNodeList forwardNodes;
+    KisNodeList reverseNodes;
+
+    /**
+     * True if the change has touched the synchronized state of the document,
+     * even if no value has changed, e.g. a stroke has painted the same color
+     */
+    bool touchesSynchronizedState {false};
+};
+
+/**
  * KisCollaborationSynchronizer keeps a document in sync with the copies
  * of the same document owned by other users.
  *
@@ -26,16 +48,19 @@ class KisDocument;
  * all the other users know about. captureChanges() compares the document
  * with this state and returns the difference, applyUpdate() applies the
  * difference received from another user. All the methods must be called
- * from the GUI thread while the image is locked with a barrier lock.
+ * while nothing else changes the image: from the GUI thread while the image
+ * is locked with a barrier lock. captureChanges() may also be called when a
+ * stroke has finished, see KisCollaborationUndoStore.
  *
  * Pixels are compared tile by tile. The synchronized state keeps shallow
  * copies of the paint devices that share the tile data with the original
  * devices, so an unchanged tile is recognized by its tile data being shared
  * with the copy, without comparing any pixels.
  *
- * The changes received from other users are applied with an undo command,
- * so they are shown in the undo history and can be undone as any other
- * action. Undoing them is a new change that is sent to everybody.
+ * Every user has an own undo history: the changes received from other
+ * users are not added to it. captureChanges() returns the old values of the
+ * changed ones too, undoing a change of the local user applies them as a new
+ * local change, see KisCollaborationActionCommand.
  *
  * Conflicts are resolved by the host: it applies the updates in the order
  * they arrive and sends them to everybody in that order. A client applies
@@ -58,24 +83,42 @@ public:
 
     /**
      * @return the changes made to the document since the last call, the
-     *         changes become a part of the synchronized state.
+     *         changes become a part of the synchronized state. The nodes
+     *         to be sent whole are not saved yet, see saveNodes().
      *
      * @param checkContent if true, the content that cannot be compared
      *        cheaply (vector shapes, filter configurations, animation
      *        keyframes...) is compared as well. It should be done after
      *        every new action in the undo stack.
      */
-    KisCollaborationUpdate captureChanges(bool checkContent);
+    KisCollaborationChange captureChanges(bool checkContent);
+
+    /**
+     * Saves the nodes of \p change into its updates. It must be called from
+     * the GUI thread, the nodes are saved with a temporary document.
+     */
+    void saveNodes(KisCollaborationChange *change);
 
     /**
      * Adds a full description of the layer structure to \p update
      */
     void addStructureSnapshot(KisCollaborationUpdate *update) const;
 
+    enum UpdateSource {
+        /// the update is received from another user
+        RemoteUpdate,
+
+        /**
+         * the update undoes or redoes a change of the local user, it is
+         * not a part of the synchronized state until captureChanges()
+         */
+        LocalUpdate
+    };
+
     /**
-     * Applies the changes received from another user
+     * Applies \p update. The changes are not added to the undo history.
      */
-    void applyUpdate(const KisCollaborationUpdate &update, const QString &authorName);
+    void applyUpdate(const KisCollaborationUpdate &update, UpdateSource source);
 
     /**
      * Remembers the changes of \p update sent to the host with the

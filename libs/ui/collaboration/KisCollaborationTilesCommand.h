@@ -18,8 +18,11 @@
  * Writes the tiles received from another peer into a frame of a
  * paint device. The command works directly with the data manager
  * of the frame, so it can modify frames that are not the current
- * one. The undo information is stored in the tile memento history,
- * exactly like KisTransaction does it.
+ * one.
+ *
+ * The command is executed once and is not undone: the changes of the
+ * others are not in the undo history of the local user. No memento is
+ * taken, the tiles history of the device belongs to the local commands.
  */
 class KisCollaborationTilesCommand : public KUndo2Command
 {
@@ -36,7 +39,6 @@ public:
     ~KisCollaborationTilesCommand() override;
 
     void redo() override;
-    void undo() override;
 
 private:
     void writeTiles();
@@ -48,13 +50,10 @@ private:
     KisPaintDeviceSP m_device;
     int m_frameId {-1};
     KisDataManagerSP m_dataManager;
-    KisMementoSP m_memento;
 
     KisCollaborationUpdate::DeviceTiles m_tiles;
-    QPoint m_oldOffset;
     QRect m_dirtyRect;
     bool m_updateWholeDevice {false};
-    bool m_firstRedo {true};
 };
 
 #endif // KISCOLLABORATIONTILESCOMMAND_H

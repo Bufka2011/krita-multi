@@ -23,6 +23,8 @@ private Q_SLOTS:
     void testCloneLayers();
     void testNodeProperties();
     void testUndo();
+    void testUndoLayers();
+    void testActiveLayerIsKept();
     void testConcurrentPainting();
     void testThreeUsers();
     void testImageSizeAndColorSpace();

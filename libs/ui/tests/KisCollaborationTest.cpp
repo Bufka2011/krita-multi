@@ -40,6 +40,7 @@
 #include <kis_layer_properties_icons.h>
 
 #include <collaboration/KisCollaborationSession.h>
+#include <kis_stroke_strategy.h>
 #include <collaboration/KisCollaborationUpdate.h>
 #include <collaboration/KisCollaborationUtils.h>
 
@@ -417,9 +418,9 @@ void KisCollaborationTest::testPainting()
     QTRY_COMPARE_WITH_TIMEOUT(pixelColor(hostLayer, QPoint(240, 140)), QColor(Qt::green), Timeout);
     WAIT_FOR_SAME_IMAGES(session);
 
-    // the remote changes are added to the history of the image
-    QTRY_COMPARE_WITH_TIMEOUT(session.hostDocument->undoStack()->count(), 2, Timeout);
-    QTRY_COMPARE_WITH_TIMEOUT(session.clientDocuments[0]->undoStack()->count(), 2, Timeout);
+    // every user has an own history
+    QCOMPARE(session.hostDocument->undoStack()->count(), 1);
+    QCOMPARE(session.clientDocuments[0]->undoStack()->count(), 1);
 }
 
 void KisCollaborationTest::testLayerStructure()
@@ -567,22 +568,132 @@ void KisCollaborationTest::testUndo()
     KisImageSP clientImage = session.clientImage();
     KisNodeSP hostLayer = hostImage->root()->firstChild();
     KisNodeSP clientLayer = findNode(clientImage, hostLayer->uuid());
+    KUndo2Stack *hostHistory = session.hostDocument->undoStack();
+    KUndo2Stack *clientHistory = session.clientDocuments[0]->undoStack();
 
-    fillRect(clientImage, clientLayer, QRect(0, 0, 300, 200), Qt::magenta);
-    QTRY_COMPARE_WITH_TIMEOUT(pixelColor(hostLayer, QPoint(150, 150)), QColor(Qt::magenta), Timeout);
+    const QColor background = pixelColor(hostLayer, QPoint(10, 10));
+
+    // both users paint in the same tile
+    fillRect(hostImage, hostLayer, QRect(0, 0, 20, 20), Qt::red);
+    fillRect(clientImage, clientLayer, QRect(30, 0, 20, 20), Qt::blue);
+
+    QTRY_COMPARE_WITH_TIMEOUT(pixelColor(hostLayer, QPoint(40, 10)), QColor(Qt::blue), Timeout);
+    QTRY_COMPARE_WITH_TIMEOUT(pixelColor(clientLayer, QPoint(10, 10)), QColor(Qt::red), Timeout);
     WAIT_FOR_SAME_IMAGES(session);
 
-    // the host undoes the change of the client
-    session.hostDocument->undoStack()->undo();
-    QTRY_VERIFY_WITH_TIMEOUT(pixelColor(clientLayer, QPoint(150, 150)) != QColor(Qt::magenta), Timeout);
+    // the client undoes its own stroke only
+    clientHistory->undo();
+    QTRY_COMPARE_WITH_TIMEOUT(pixelColor(hostLayer, QPoint(40, 10)), background, Timeout);
+    WAIT_FOR_SAME_IMAGES(session);
+    QCOMPARE(pixelColor(clientLayer, QPoint(10, 10)), QColor(Qt::red));
+
+    clientHistory->redo();
+    QTRY_COMPARE_WITH_TIMEOUT(pixelColor(hostLayer, QPoint(40, 10)), QColor(Qt::blue), Timeout);
     WAIT_FOR_SAME_IMAGES(session);
 
-    // the undo of the host is an ordinary action for the client,
-    // undoing it brings the change back for everybody
-    QTRY_COMPARE_WITH_TIMEOUT(session.clientDocuments[0]->undoStack()->count(), 2, Timeout);
-    session.clientDocuments[0]->undoStack()->undo();
-    QTRY_COMPARE_WITH_TIMEOUT(pixelColor(hostLayer, QPoint(150, 150)), QColor(Qt::magenta), Timeout);
+    // the host undoes its stroke, the stroke of the client stays
+    hostHistory->undo();
+    QTRY_COMPARE_WITH_TIMEOUT(pixelColor(clientLayer, QPoint(10, 10)), background, Timeout);
     WAIT_FOR_SAME_IMAGES(session);
+    QCOMPARE(pixelColor(clientLayer, QPoint(40, 10)), QColor(Qt::blue));
+
+    QCOMPARE(hostHistory->count(), 1);
+    QCOMPARE(clientHistory->count(), 1);
+}
+
+void KisCollaborationTest::testUndoLayers()
+{
+    Session session;
+    QVERIFY(session.waitForClients());
+
+    KisImageSP hostImage = session.hostDocument->image();
+    KisImageSP clientImage = session.clientImage();
+    KisNodeSP hostLayer = hostImage->root()->firstChild();
+    KUndo2Stack *clientHistory = session.clientDocuments[0]->undoStack();
+
+    // the client adds a layer and paints on it
+    KisPaintLayerSP layer = new KisPaintLayer(clientImage, "Client layer", OPACITY_OPAQUE_U8);
+    execute(clientImage,
+        new KisImageLayerAddCommand(clientImage, layer, clientImage->root(), clientImage->root()->lastChild()));
+    fillRect(clientImage, layer, QRect(10, 10, 30, 30), Qt::green);
+
+    QTRY_VERIFY_WITH_TIMEOUT(findNode(hostImage, layer->uuid()), Timeout);
+    WAIT_FOR_SAME_IMAGES(session);
+
+    // the host renames its layer meanwhile
+    execute(hostImage, new KisNodeRenameCommand(hostLayer, hostLayer->name(), "Host layer"));
+    QTRY_COMPARE_WITH_TIMEOUT(findNode(clientImage, hostLayer->uuid())->name(), QString("Host layer"), Timeout);
+
+    // the client undoes the painting and the new layer
+    clientHistory->undo();
+    QTRY_COMPARE_WITH_TIMEOUT(pixelColor(findNode(hostImage, layer->uuid()), QPoint(20, 20)).alpha(), 0, Timeout);
+
+    clientHistory->undo();
+    QTRY_VERIFY_WITH_TIMEOUT(!findNode(hostImage, layer->uuid()), Timeout);
+    WAIT_FOR_SAME_IMAGES(session);
+    QCOMPARE(findNode(clientImage, hostLayer->uuid())->name(), QString("Host layer"));
+
+    // and redoes both
+    clientHistory->redo();
+    clientHistory->redo();
+    QTRY_VERIFY_WITH_TIMEOUT(findNode(hostImage, layer->uuid()), Timeout);
+    QTRY_COMPARE_WITH_TIMEOUT(pixelColor(findNode(hostImage, layer->uuid()), QPoint(20, 20)), QColor(Qt::green), Timeout);
+    WAIT_FOR_SAME_IMAGES(session);
+
+    // the client removes the layer of the host and brings it back
+    fillRect(hostImage, hostLayer, QRect(100, 100, 10, 10), Qt::red);
+    WAIT_FOR_SAME_IMAGES(session);
+
+    execute(clientImage, new KisImageLayerRemoveCommand(clientImage, findNode(clientImage, hostLayer->uuid())));
+    QTRY_VERIFY_WITH_TIMEOUT(!findNode(hostImage, hostLayer->uuid()), Timeout);
+
+    clientHistory->undo();
+    QTRY_VERIFY_WITH_TIMEOUT(findNode(hostImage, hostLayer->uuid()), Timeout);
+    WAIT_FOR_SAME_IMAGES(session);
+    QCOMPARE(pixelColor(findNode(hostImage, hostLayer->uuid()), QPoint(105, 105)), QColor(Qt::red));
+    QCOMPARE(findNode(hostImage, hostLayer->uuid())->name(), QString("Host layer"));
+}
+
+void KisCollaborationTest::testActiveLayerIsKept()
+{
+    Session session;
+    QVERIFY(session.waitForClients());
+
+    KisImageSP hostImage = session.hostDocument->image();
+    KisImageSP clientImage = session.clientImage();
+    KisNodeSP hostLayer = hostImage->root()->firstChild();
+    KisNodeSP clientLayer = findNode(clientImage, hostLayer->uuid());
+
+    KisDummiesFacadeBase *hostDummies =
+        dynamic_cast<KisDummiesFacadeBase*>(session.hostDocument->shapeController());
+    KisDummiesFacadeBase *clientDummies =
+        dynamic_cast<KisDummiesFacadeBase*>(session.clientDocuments[0]->shapeController());
+    QVERIFY(hostDummies && clientDummies);
+
+    hostDummies->setLastActivatedNode(hostLayer);
+    clientDummies->setLastActivatedNode(clientLayer);
+
+    // the host adds a layer, it becomes active for the host only
+    KisPaintLayerSP hostNewLayer = new KisPaintLayer(hostImage, "New host layer", OPACITY_OPAQUE_U8);
+    execute(hostImage,
+        new KisImageLayerAddCommand(hostImage, hostNewLayer, hostImage->root(), hostImage->root()->lastChild()));
+
+    QTRY_VERIFY_WITH_TIMEOUT(findNode(clientImage, hostNewLayer->uuid()), Timeout);
+    WAIT_FOR_SAME_IMAGES(session);
+    QTest::qWait(200);
+    QCOMPARE(clientDummies->lastActivatedNode().data(), clientLayer.data());
+
+    // and the other way round
+    hostDummies->setLastActivatedNode(hostLayer);
+
+    KisPaintLayerSP clientNewLayer = new KisPaintLayer(clientImage, "New client layer", OPACITY_OPAQUE_U8);
+    execute(clientImage,
+        new KisImageLayerAddCommand(clientImage, clientNewLayer, clientImage->root(), clientImage->root()->lastChild()));
+
+    QTRY_VERIFY_WITH_TIMEOUT(findNode(hostImage, clientNewLayer->uuid()), Timeout);
+    WAIT_FOR_SAME_IMAGES(session);
+    QTest::qWait(200);
+    QCOMPARE(hostDummies->lastActivatedNode().data(), hostLayer.data());
 }
 
 void KisCollaborationTest::testConcurrentPainting()
@@ -846,7 +957,7 @@ void KisCollaborationTest::testDisconnectWithQueuedUpdates()
     QSignalSpy endSpy(session.clients[0].data(), SIGNAL(sigSessionEnded(QString)));
 
     // the client is busy with a stroke when the host paints and leaves
-    clientImage->barrierLock();
+    KisStrokeId stroke = clientImage->startStroke(new KisStrokeStrategy(QLatin1String("busy")));
 
     fillRect(hostImage, hostLayer, QRect(0, 0, 50, 50), Qt::blue);
     hostImage->waitForDone();
@@ -858,7 +969,7 @@ void KisCollaborationTest::testDisconnectWithQueuedUpdates()
 
     // the session ends after the received update is applied
     QCOMPARE(endSpy.count(), 0);
-    clientImage->unlock();
+    clientImage->endStroke(stroke);
 
     QTRY_COMPARE_WITH_TIMEOUT(endSpy.count(), 1, Timeout);
     QCOMPARE(pixelColor(clientLayer, QPoint(25, 25)), QColor(Qt::blue));
@@ -878,7 +989,7 @@ void KisCollaborationTest::testLeaveWithQueuedUpdates()
     QSignalSpy endSpy(session.clients[0].data(), SIGNAL(sigSessionEnded(QString)));
 
     // the client leaves during a stroke, after the host has painted
-    clientImage->barrierLock();
+    KisStrokeId stroke = clientImage->startStroke(new KisStrokeStrategy(QLatin1String("busy")));
 
     fillRect(hostImage, hostLayer, QRect(0, 0, 50, 50), Qt::green);
     hostImage->waitForDone();
@@ -890,7 +1001,7 @@ void KisCollaborationTest::testLeaveWithQueuedUpdates()
 
     // the session ends after the received update is applied
     QCOMPARE(endSpy.count(), 0);
-    clientImage->unlock();
+    clientImage->endStroke(stroke);
 
     QTRY_COMPARE_WITH_TIMEOUT(endSpy.count(), 1, Timeout);
     QCOMPARE(endSpy.first().first().toString(), QString());

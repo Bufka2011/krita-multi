@@ -470,6 +470,7 @@ set(kritaui_LIB_SRCS
     KisViewManager.cpp
     kis_mirror_manager.cpp
 
+    collaboration/KisCollaborationActionCommand.cpp
     collaboration/KisCollaborationConnection.cpp
     collaboration/KisCollaborationCursorsDecoration.cpp
     collaboration/KisCollaborationManager.cpp
@@ -478,6 +479,7 @@ set(kritaui_LIB_SRCS
     collaboration/KisCollaborationSession.cpp
     collaboration/KisCollaborationSynchronizer.cpp
     collaboration/KisCollaborationTilesCommand.cpp
+    collaboration/KisCollaborationUndoStore.cpp
     collaboration/KisCollaborationUpdate.cpp
     collaboration/KisCollaborationUtils.cpp
     collaboration/KisDlgCollaboration.cpp

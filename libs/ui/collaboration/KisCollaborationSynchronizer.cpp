@@ -39,7 +39,6 @@
 #include "KisDocument.h"
 #include "KisPart.h"
 #include "kis_guides_config.h"
-#include "kis_change_guides_command.h"
 #include "flake/kis_shape_layer.h"
 #include "flake/kis_dummies_facade_base.h"
 
@@ -63,6 +62,12 @@ struct NodeState {
 
     /// the rendered shapes of a vector layer, they change when the shapes change
     KisDataManagerSP shapesProjection;
+
+    /**
+     * The node saved the last time it was sent or received, the pixels may be
+     * older. It reverts the changes of the content, see captureChanges().
+     */
+    QByteArray content;
 };
 
 struct TileKey {
@@ -174,11 +179,12 @@ QByteArray readTile(KisDataManagerSP dataManager, int col, int row)
  * Describes the pixels of a tile changed since the synchronized state. Only
  * the changed pixels are written by the other users, so that the changes
  * made by several users in the same tile at the same time are all kept.
+ * \p oldTile gets the old values of the same pixels.
  *
  * @return false if no pixel has changed
  */
 bool tileChange(KisDataManagerSP current, KisDataManagerSP synchronized, int col, int row,
-                KisCollaborationUpdate::Tile *tile)
+                KisCollaborationUpdate::Tile *tile, KisCollaborationUpdate::Tile *oldTile)
 {
     const int pixelSize = current->pixelSize();
     const QByteArray pixels = readTile(current, col, row);
@@ -200,10 +206,18 @@ bool tileChange(KisDataManagerSP current, KisDataManagerSP synchronized, int col
     bool exists = false;
     current->getReadOnlyTileLazy(col, row, exists);
 
+    bool oldExists = false;
+    synchronized->getReadOnlyTileLazy(col, row, oldExists);
+
     tile->col = col;
     tile->row = row;
     tile->data = exists ? qCompress(pixels, 1) : QByteArray();
     tile->mask = changedPixels < pixelsCount ? qCompress(mask, 1) : QByteArray();
+
+    oldTile->col = col;
+    oldTile->row = row;
+    oldTile->data = oldExists ? qCompress(oldPixels, 1) : QByteArray();
+    oldTile->mask = tile->mask;
 
     return true;
 }
@@ -216,6 +230,37 @@ KisDataManagerSP frameDataManager(KisPaintDeviceSP device, int frameId)
 QPoint frameOffset(KisPaintDeviceSP device, int frameId)
 {
     return frameId >= 0 ? device->framesInterface()->frameOffset(frameId) : device->offset();
+}
+
+/**
+ * Copies the pixels of \p from into the frames of \p to with the same time
+ * and color space
+ */
+void copyPixels(KisNodeSP from, KisNodeSP to)
+{
+    KisPaintDeviceSP source = KisCollaborationUtils::synchronizedDevice(from);
+    KisPaintDeviceSP destination = KisCollaborationUtils::synchronizedDevice(to);
+    if (!source || !destination || !(*source->colorSpace() == *destination->colorSpace())) return;
+
+    const QMap<int, int> sourceFrames = KisCollaborationUtils::deviceFrames(source);
+    const QMap<int, int> destinationFrames = KisCollaborationUtils::deviceFrames(destination);
+
+    for (auto it = destinationFrames.constBegin(); it != destinationFrames.constEnd(); ++it) {
+        if (!sourceFrames.contains(it.key())) continue;
+
+        KisDataManagerSP sourceData = frameDataManager(source, sourceFrames[it.key()]);
+        KisDataManagerSP destinationData = frameDataManager(destination, it.value());
+
+        destinationData->clear();
+        destinationData->setDefaultPixel(sourceData->defaultPixel());
+        destinationData->bitBltRough(sourceData.data(), sourceData->extent());
+
+        if (it.key() >= 0) {
+            destination->framesInterface()->setFrameOffset(it.value(), frameOffset(source, sourceFrames[it.key()]));
+        } else {
+            destination->moveTo(source->offset());
+        }
+    }
 }
 
 bool isAncestor(KisNodeSP ancestor, KisNodeSP node)
@@ -286,8 +331,9 @@ struct KisCollaborationSynchronizer::Private
     QVariantMap readImageProperties() const;
     QVector<KisCollaborationUpdate::NodePlacement> readStructure() const;
     NodeState createNodeState(KisNodeSP node) const;
+    void refreshNodeState(KisNodeSP node, const QByteArray &content = QByteArray());
     bool shapesRerendered(NodeState *state, KisNodeSP node) const;
-    void captureDeviceChanges(KisNodeSP node, NodeState *state, KisCollaborationUpdate *update) const;
+    void captureDeviceChanges(KisNodeSP node, NodeState *state, KisCollaborationChange *change) const;
 
     QHash<QUuid, KisNodeSP> nodesByUuid() const;
 
@@ -297,6 +343,7 @@ struct KisCollaborationSynchronizer::Private
     void executeCommand(KisCommandUtils::CompositeCommand *parent, KUndo2Command *command);
 
     void applyImageProperties(QVariantMap properties,
+                              bool skipPending,
                               KisCommandUtils::CompositeCommand *command,
                               const KoColorSpace **newColorSpace,
                               KisGuidesConfig *newGuides,
@@ -407,6 +454,13 @@ NodeState KisCollaborationSynchronizer::Private::createNodeState(KisNodeSP node)
     return state;
 }
 
+void KisCollaborationSynchronizer::Private::refreshNodeState(KisNodeSP node, const QByteArray &content)
+{
+    NodeState state = createNodeState(node);
+    state.content = content.isEmpty() ? nodes.value(node->uuid()).content : content;
+    nodes.insert(node->uuid(), state);
+}
+
 bool KisCollaborationSynchronizer::Private::shapesRerendered(NodeState *state, KisNodeSP node) const
 {
     if (!state->shapesProjection || !node->projection()) return false;
@@ -423,7 +477,7 @@ bool KisCollaborationSynchronizer::Private::shapesRerendered(NodeState *state, K
 
 void KisCollaborationSynchronizer::Private::captureDeviceChanges(KisNodeSP node,
                                                                  NodeState *state,
-                                                                 KisCollaborationUpdate *update) const
+                                                                 KisCollaborationChange *change) const
 {
     KisPaintDeviceSP device = KisCollaborationUtils::synchronizedDevice(node);
     if (!device) return;
@@ -441,26 +495,43 @@ void KisCollaborationSynchronizer::Private::captureDeviceChanges(KisNodeSP node,
         tiles.offset = frameOffset(device, it.value());
         tiles.defaultPixel = defaultPixelBytes(dataManager);
 
-        const bool offsetChanged = frameTime >= 0 && tiles.offset != frame.offset;
-        const bool defaultPixelChanged = tiles.defaultPixel != defaultPixelBytes(frame.dataManager);
+        KisCollaborationUpdate::DeviceTiles oldTiles;
+        oldTiles.uuid = tiles.uuid;
+        oldTiles.frameTime = frameTime;
+        oldTiles.offset = frame.offset;
+        oldTiles.defaultPixel = defaultPixelBytes(frame.dataManager);
 
+        const bool offsetChanged = frameTime >= 0 && tiles.offset != frame.offset;
+        const bool defaultPixelChanged = tiles.defaultPixel != oldTiles.defaultPixel;
+
+        const QVector<QPoint> changed = changedTiles(dataManager, frame.dataManager);
+        if (offsetChanged || defaultPixelChanged || !changed.isEmpty()) {
+            change->touchesSynchronizedState = true;
+        }
+
+        Q_FOREACH (const QPoint &tile, changed) {
+            KisCollaborationUpdate::Tile newTile;
+            KisCollaborationUpdate::Tile oldTile;
+            if (tileChange(dataManager, frame.dataManager, tile.x(), tile.y(), &newTile, &oldTile)) {
+                tiles.tiles.append(newTile);
+                oldTiles.tiles.append(oldTile);
+            }
+        }
+
+        // the default pixel of the copy is changed after reading the old pixels
         if (defaultPixelChanged) {
             frame.dataManager->setDefaultPixel(dataManager->defaultPixel());
         }
 
-        Q_FOREACH (const QPoint &tile, changedTiles(dataManager, frame.dataManager)) {
-            KisCollaborationUpdate::Tile change;
-            if (tileChange(dataManager, frame.dataManager, tile.x(), tile.y(), &change)) {
-                tiles.tiles.append(change);
-            }
-
+        Q_FOREACH (const QPoint &tile, changed) {
             frame.dataManager->bitBltRough(dataManager.data(), tileRect(tile.x(), tile.y()));
         }
 
         frame.offset = tiles.offset;
 
         if (offsetChanged || defaultPixelChanged || !tiles.tiles.isEmpty()) {
-            update->devices.append(tiles);
+            change->forward.devices.append(tiles);
+            change->reverse.devices.append(oldTiles);
         }
     }
 }
@@ -482,18 +553,25 @@ void KisCollaborationSynchronizer::resetSynchronizedState()
     m_d->detachedNodes.clear();
 
     Q_FOREACH (KisNodeSP node, KisCollaborationUtils::synchronizedNodes(m_d->image()->root())) {
-        m_d->nodes.insert(node->uuid(), m_d->createNodeState(node));
+        NodeState state = m_d->createNodeState(node);
+
+        // a change of the content made by the local user is reverted with it
+        state.content = KisCollaborationUtils::serializeNode(node, m_d->image(), m_d->workDocument.data());
+        m_d->nodes.insert(node->uuid(), state);
     }
 }
 
-KisCollaborationUpdate KisCollaborationSynchronizer::captureChanges(bool checkContent)
+KisCollaborationChange KisCollaborationSynchronizer::captureChanges(bool checkContent)
 {
-    KisCollaborationUpdate update;
+    KisCollaborationChange change;
+    KisCollaborationUpdate &update = change.forward;
+    KisCollaborationUpdate &reverse = change.reverse;
 
     const QVariantMap imageProperties = m_d->readImageProperties();
     for (auto it = imageProperties.constBegin(); it != imageProperties.constEnd(); ++it) {
         if (m_d->imageProperties.value(it.key()) != it.value()) {
             update.imageProperties.insert(it.key(), it.value());
+            reverse.imageProperties.insert(it.key(), m_d->imageProperties.value(it.key()));
         }
     }
     m_d->imageProperties = imageProperties;
@@ -507,6 +585,13 @@ KisCollaborationUpdate KisCollaborationSynchronizer::captureChanges(bool checkCo
 
         Q_FOREACH (const KisCollaborationUpdate::NodePlacement &placement, structure) {
             auto it = oldPlacements.find(placement.uuid);
+
+            if (it == oldPlacements.end()) {
+                reverse.removedNodes.append(placement.uuid);
+            } else if (it->parent != placement.parent || it->above != placement.above) {
+                reverse.nodePlacements.append(*it);
+            }
+
             if (m_d->unsentPlacements.contains(placement.uuid) || it == oldPlacements.end() ||
                 it->parent != placement.parent || it->above != placement.above) {
                 update.nodePlacements.append(placement);
@@ -516,25 +601,30 @@ KisCollaborationUpdate KisCollaborationSynchronizer::captureChanges(bool checkCo
             }
         }
 
-        update.removedNodes = oldPlacements.keys().toVector();
+        // the removed nodes are added back in the order of the old structure
+        Q_FOREACH (const KisCollaborationUpdate::NodePlacement &placement, m_d->structure) {
+            if (!oldPlacements.contains(placement.uuid)) continue;
+
+            update.removedNodes.append(placement.uuid);
+            reverse.nodePlacements.append(placement);
+
+            KisNodeSP removedNode = m_d->nodes.value(placement.uuid).node;
+            if (removedNode) {
+                change.reverseNodes.append(removedNode);
+            }
+        }
+
         update.hasStructure = !update.nodePlacements.isEmpty() || !update.removedNodes.isEmpty();
+        reverse.hasStructure = !reverse.nodePlacements.isEmpty() || !reverse.removedNodes.isEmpty();
     }
     m_d->structure = structure;
     m_d->unsentPlacements.clear();
 
     QSet<QUuid> existingNodes;
-    QSet<QUuid> unsentNodes;
 
     Q_FOREACH (KisNodeSP node, KisCollaborationUtils::synchronizedNodes(m_d->image()->root())) {
         const QUuid uuid = node->uuid();
         existingNodes.insert(uuid);
-
-        // the children of a node that could not be sent are sent with it
-        if (hasAncestorIn(node, unsentNodes)) {
-            m_d->nodes.remove(uuid);
-            m_d->unsentPlacements.insert(uuid);
-            continue;
-        }
 
         auto it = m_d->nodes.find(uuid);
 
@@ -557,44 +647,36 @@ KisCollaborationUpdate KisCollaborationSynchronizer::captureChanges(bool checkCo
         }
 
         if (sendWholeNode) {
-            KisCollaborationUpdate::NodeContent content;
-            content.uuid = uuid;
-            content.data = KisCollaborationUtils::serializeNode(node, m_d->workDocument.data());
+            change.forwardNodes.append(node);
+            change.touchesSynchronizedState = true;
 
-            if (content.data.isEmpty()) {
-                qWarning() << "KisCollaborationSynchronizer: failed to save" << node->name() << "for the other users";
-
-                if (++m_d->saveFailures[uuid] < MaxSaveAttempts) {
-                    /**
-                     * The others may miss the node and its place in the
-                     * layer stack now, both are sent again with the next
-                     * update together with the children of the node
-                     */
-                    unsentNodes.insert(uuid);
-                    m_d->nodes.remove(uuid);
-                    m_d->unsentPlacements.insert(uuid);
-                    continue;
+            // a new node is removed by the reverse structure
+            if (it != m_d->nodes.end()) {
+                if (it->node != node) {
+                    change.reverseNodes.append(it->node);
+                } else if (!it->content.isEmpty()) {
+                    KisCollaborationUpdate::NodeContent content;
+                    content.uuid = uuid;
+                    content.data = it->content;
+                    content.keepCurrentPixels = true;
+                    reverse.nodeContents.append(content);
                 }
-
-                // the node is not tried again until it changes
-                m_d->saveFailures.remove(uuid);
-                m_d->failedNodes.append(node->name());
-                m_d->nodes.insert(uuid, m_d->createNodeState(node));
-                continue;
             }
 
-            m_d->saveFailures.remove(uuid);
-            update.nodeContents.append(content);
-
+            const QByteArray oldContent =
+                it != m_d->nodes.end() && it->node == node ? it->content : QByteArray();
             m_d->nodes.insert(uuid, m_d->createNodeState(node));
+            m_d->nodes[uuid].content = oldContent;
             continue;
         }
 
         const QVariantMap properties = KisCollaborationUtils::nodeProperties(node);
         QVariantMap changedProperties;
+        QVariantMap oldProperties;
         for (auto prop = properties.constBegin(); prop != properties.constEnd(); ++prop) {
             if (it->properties.value(prop.key()) != prop.value()) {
                 changedProperties.insert(prop.key(), prop.value());
+                oldProperties.insert(prop.key(), it->properties.value(prop.key()));
             }
         }
         if (!changedProperties.isEmpty()) {
@@ -602,10 +684,13 @@ KisCollaborationUpdate KisCollaborationSynchronizer::captureChanges(bool checkCo
             nodeProperties.uuid = uuid;
             nodeProperties.properties = changedProperties;
             update.nodeProperties.append(nodeProperties);
+
+            nodeProperties.properties = oldProperties;
+            reverse.nodeProperties.append(nodeProperties);
         }
         it->properties = properties;
 
-        m_d->captureDeviceChanges(node, &*it, &update);
+        m_d->captureDeviceChanges(node, &*it, &change);
     }
 
     for (auto it = m_d->nodes.begin(); it != m_d->nodes.end();) {
@@ -616,7 +701,74 @@ KisCollaborationUpdate KisCollaborationSynchronizer::captureChanges(bool checkCo
         }
     }
 
-    return update;
+    if (!update.isEmpty()) {
+        change.touchesSynchronizedState = true;
+    }
+
+    return change;
+}
+
+void KisCollaborationSynchronizer::saveNodes(KisCollaborationChange *change)
+{
+    QSet<QUuid> unsentNodes;
+
+    Q_FOREACH (KisNodeSP node, change->forwardNodes) {
+        const QUuid uuid = node->uuid();
+
+        // the children of a node that could not be sent are sent with it
+        if (hasAncestorIn(node, unsentNodes)) {
+            m_d->nodes.remove(uuid);
+            m_d->unsentPlacements.insert(uuid);
+            continue;
+        }
+
+        KisCollaborationUpdate::NodeContent content;
+        content.uuid = uuid;
+        content.data = KisCollaborationUtils::serializeNode(node, m_d->image(), m_d->workDocument.data());
+
+        if (content.data.isEmpty()) {
+            qWarning() << "KisCollaborationSynchronizer: failed to save" << node->name() << "for the other users";
+
+            if (++m_d->saveFailures[uuid] < MaxSaveAttempts) {
+                /**
+                 * The others may miss the node and its place in the
+                 * layer stack now, both are sent again with the next
+                 * update together with the children of the node
+                 */
+                unsentNodes.insert(uuid);
+                m_d->nodes.remove(uuid);
+                m_d->unsentPlacements.insert(uuid);
+                continue;
+            }
+
+            // the node is not tried again until it changes
+            m_d->saveFailures.remove(uuid);
+            m_d->failedNodes.append(node->name());
+            continue;
+        }
+
+        m_d->saveFailures.remove(uuid);
+        change->forward.nodeContents.append(content);
+
+        auto it = m_d->nodes.find(uuid);
+        if (it != m_d->nodes.end() && it->node == node) {
+            it->content = content.data;
+        }
+    }
+
+    // the old versions of the replaced and removed nodes
+    Q_FOREACH (KisNodeSP node, change->reverseNodes) {
+        KisCollaborationUpdate::NodeContent content;
+        content.uuid = node->uuid();
+        content.data = KisCollaborationUtils::serializeNode(node, m_d->image(), m_d->workDocument.data());
+
+        if (!content.data.isEmpty()) {
+            change->reverse.nodeContents.append(content);
+        }
+    }
+
+    change->forwardNodes.clear();
+    change->reverseNodes.clear();
 }
 
 void KisCollaborationSynchronizer::addStructureSnapshot(KisCollaborationUpdate *update) const
@@ -636,6 +788,7 @@ void KisCollaborationSynchronizer::Private::executeCommand(KisCommandUtils::Comp
 }
 
 void KisCollaborationSynchronizer::Private::applyImageProperties(QVariantMap properties,
+                                                                 bool skipPending,
                                                                  KisCommandUtils::CompositeCommand *command,
                                                                  const KoColorSpace **newColorSpace,
                                                                  KisGuidesConfig *newGuides,
@@ -643,8 +796,10 @@ void KisCollaborationSynchronizer::Private::applyImageProperties(QVariantMap pro
 {
     KisImageSP image = this->image();
 
-    Q_FOREACH (const QString &key, pendingImageProperties.keys()) {
-        properties.remove(key);
+    if (skipPending) {
+        Q_FOREACH (const QString &key, pendingImageProperties.keys()) {
+            properties.remove(key);
+        }
     }
 
     if (properties.contains("width") || properties.contains("height")) {
@@ -984,14 +1139,17 @@ void KisCollaborationSynchronizer::Private::reapplyPendingChanges(KisNodeSP node
     }
 }
 
-void KisCollaborationSynchronizer::applyUpdate(const KisCollaborationUpdate &update, const QString &authorName)
+void KisCollaborationSynchronizer::applyUpdate(const KisCollaborationUpdate &update, UpdateSource source)
 {
     KisImageSP image = m_d->image();
+    const bool isRemote = source == RemoteUpdate;
 
+    /**
+     * The commands are only executed: the changes of the others are not added
+     * to the undo history of the local user, and the undo of a local change
+     * is already in it
+     */
     QScopedPointer<KisCommandUtils::CompositeCommand> command(new KisCommandUtils::CompositeCommand());
-    command->setText(update.actionName.isEmpty() ?
-                         kundo2_i18n("Change by %1", authorName) :
-                         kundo2_i18nc("@info:undo action name, user name", "%1 (%2)", update.actionName, authorName));
 
     QHash<QUuid, KisNodeSP> nodes = m_d->nodesByUuid();
     QSet<QUuid> touchedNodes;
@@ -1001,13 +1159,15 @@ void KisCollaborationSynchronizer::applyUpdate(const KisCollaborationUpdate &upd
     KisGuidesConfig newGuides = m_d->document->guidesConfig();
     bool guidesChanged = false;
 
-    m_d->applyImageProperties(update.imageProperties, command.data(), &newColorSpace, &newGuides, &guidesChanged);
+    m_d->applyImageProperties(update.imageProperties, isRemote, command.data(),
+                              &newColorSpace, &newGuides, &guidesChanged);
 
     // all the nodes are loaded first, a clone layer may come with its source
     QHash<QUuid, KisNodeSP> receivedNodes;
+    QHash<QUuid, QByteArray> receivedContents;
 
     Q_FOREACH (const KisCollaborationUpdate::NodeContent &content, update.nodeContents) {
-        if (m_d->pendingContents.contains(content.uuid)) continue;
+        if (isRemote && m_d->pendingContents.contains(content.uuid)) continue;
 
         KisNodeSP node = KisCollaborationUtils::deserializeNode(content.data,
                                                                content.uuid,
@@ -1015,6 +1175,7 @@ void KisCollaborationSynchronizer::applyUpdate(const KisCollaborationUpdate &upd
                                                                m_d->workDocument.data());
         if (node) {
             receivedNodes.insert(content.uuid, node);
+            receivedContents.insert(content.uuid, content.data);
         }
     }
 
@@ -1029,11 +1190,17 @@ void KisCollaborationSynchronizer::applyUpdate(const KisCollaborationUpdate &upd
         KisNodeSP oldNode = nodes.value(content.uuid);
         if (oldNode) {
             if (oldNode->parent() && oldNode->parent()->allowAsChild(node)) {
+                if (content.keepCurrentPixels) {
+                    copyPixels(oldNode, node);
+                }
+
                 m_d->replaceNode(oldNode, node, command.data());
                 nodes.insert(content.uuid, node);
                 touchedNodes.insert(content.uuid);
 
-                m_d->reapplyPendingChanges(node, command.data());
+                if (isRemote) {
+                    m_d->reapplyPendingChanges(node, command.data());
+                }
             }
         } else {
             m_d->detachedNodes.insert(content.uuid, node);
@@ -1048,7 +1215,7 @@ void KisCollaborationSynchronizer::applyUpdate(const KisCollaborationUpdate &upd
         KisNodeSP node = nodes.value(properties.uuid);
         if (!node || !node->parent()) continue;
 
-        m_d->applyNodeProperties(node, properties.properties, true, command.data());
+        m_d->applyNodeProperties(node, properties.properties, isRemote, command.data());
         touchedNodes.insert(properties.uuid);
     }
 
@@ -1056,25 +1223,24 @@ void KisCollaborationSynchronizer::applyUpdate(const KisCollaborationUpdate &upd
         KisNodeSP node = nodes.value(tiles.uuid);
         if (!node || !node->parent()) continue;
 
-        m_d->applyDeviceTiles(node, tiles, true, command.data());
+        m_d->applyDeviceTiles(node, tiles, isRemote, command.data());
         touchedNodes.insert(tiles.uuid);
     }
 
-    if (m_d->executedCommands > 0) {
-        image->postExecutionUndoAdapter()->addCommand(KUndo2CommandSP(command.take()));
-    }
-
     if (guidesChanged && !newGuides.hasSamePositionAs(m_d->document->guidesConfig())) {
-        // the command skips its first redo, the guides are changed beforehand
-        const KisGuidesConfig oldGuides = m_d->document->guidesConfig();
         m_d->document->setGuidesConfig(newGuides);
-        image->undoAdapter()->addCommand(new KisChangeGuidesCommand(m_d->document, oldGuides, newGuides));
     }
-
-    m_d->imageProperties = m_d->readImageProperties();
 
     if (newColorSpace && !(*newColorSpace == *image->colorSpace())) {
         image->convertImageProjectionColorSpace(newColorSpace);
+    }
+
+    // a local change becomes a part of the synchronized state when it is captured
+    if (!isRemote) return;
+
+    m_d->imageProperties = m_d->readImageProperties();
+
+    if (newColorSpace) {
         m_d->imageProperties["colorSpace"] = update.imageProperties["colorSpace"];
     }
 
@@ -1084,7 +1250,7 @@ void KisCollaborationSynchronizer::applyUpdate(const KisCollaborationUpdate &upd
     Q_FOREACH (const QUuid &uuid, touchedNodes) {
         KisNodeSP node = currentNodes.value(uuid);
         if (node) {
-            m_d->nodes.insert(uuid, m_d->createNodeState(node));
+            m_d->refreshNodeState(node, receivedNodes.value(uuid) == node ? receivedContents.value(uuid) : QByteArray());
         } else {
             m_d->nodes.remove(uuid);
         }
