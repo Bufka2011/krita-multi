@@ -19,6 +19,8 @@ private Q_SLOTS:
     void testWrongPassword();
     void testPainting();
     void testLayerStructure();
+    void testConcurrentLayerCreation();
+    void testCloneLayers();
     void testNodeProperties();
     void testUndo();
     void testConcurrentPainting();
@@ -30,6 +32,7 @@ private Q_SLOTS:
     void testAnimationFrames();
     void testCursors();
     void testLeave();
+    void testDisconnectWithQueuedUpdates();
 };
 
 #endif // KISCOLLABORATIONTEST_H

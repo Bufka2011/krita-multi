@@ -447,7 +447,6 @@ QByteArray serializeNode(KisNodeSP node, KisDocument *document)
 
 KisNodeSP deserializeNode(const QByteArray &data,
                           const QUuid &uuid,
-                          KisImageSP image,
                           KoShapeControllerBase *shapeController,
                           KisDocument *document)
 {
@@ -467,21 +466,11 @@ KisNodeSP deserializeNode(const QByteArray &data,
         return KisNodeSP();
     }
 
-    KisCloneLayerSP cloneLayer = qobject_cast<KisCloneLayer*>(node.data());
-    const QUuid cloneSourceUuid = cloneLayer ? cloneLayer->copyFromInfo().uuid() : QUuid();
-
     tempImage->removeNode(node);
 
     if (KisShapeLayer *shapeLayer = qobject_cast<KisShapeLayer*>(node.data())) {
         node = new KisShapeLayer(*shapeLayer, shapeController);
         node->setUuid(uuid);
-    }
-
-    if (cloneLayer) {
-        KisLayerSP source = qobject_cast<KisLayer*>(findNodeByUuid(image->root(), cloneSourceUuid).data());
-        if (source) {
-            cloneLayer->setCopyFrom(source);
-        }
     }
 
     tempImage = 0;

@@ -14,6 +14,7 @@
 
 #include <KisDocument.h>
 #include <KisPart.h>
+#include <kis_clone_layer.h>
 #include <kis_group_layer.h>
 #include <kis_image.h>
 #include <kis_paint_device.h>
@@ -469,6 +470,65 @@ void KisCollaborationTest::testLayerStructure()
     WAIT_FOR_SAME_IMAGES(session);
 }
 
+void KisCollaborationTest::testConcurrentLayerCreation()
+{
+    Session session;
+    QVERIFY(session.waitForClients());
+
+    KisImageSP hostImage = session.hostDocument->image();
+    KisImageSP clientImage = session.clientImage();
+
+    /**
+     * The client adds a layer while the host adds another one and paints
+     * on it. The client receives both changes of the host before the host
+     * confirms the new layer of the client.
+     */
+    KisPaintLayerSP clientLayer = new KisPaintLayer(clientImage, "Client layer", OPACITY_OPAQUE_U8);
+    execute(clientImage,
+        new KisImageLayerAddCommand(clientImage, clientLayer, clientImage->root(), clientImage->root()->lastChild()));
+    clientImage->waitForDone();
+    QVERIFY(session.clients[0]->synchronize());
+
+    KisPaintLayerSP hostLayer = new KisPaintLayer(hostImage, "Host layer", OPACITY_OPAQUE_U8);
+    execute(hostImage,
+        new KisImageLayerAddCommand(hostImage, hostLayer, hostImage->root(), hostImage->root()->lastChild()));
+    hostImage->waitForDone();
+    QVERIFY(session.host->synchronize());
+
+    fillRect(hostImage, hostLayer, QRect(10, 10, 50, 50), Qt::red);
+    hostImage->waitForDone();
+    QVERIFY(session.host->synchronize());
+
+    QTRY_VERIFY_WITH_TIMEOUT(findNode(hostImage, clientLayer->uuid()), Timeout);
+    WAIT_FOR_SAME_IMAGES(session);
+    QCOMPARE(pixelColor(findNode(clientImage, hostLayer->uuid()), QPoint(20, 20)), QColor(Qt::red));
+}
+
+void KisCollaborationTest::testCloneLayers()
+{
+    Session session;
+    QVERIFY(session.waitForClients());
+
+    KisImageSP hostImage = session.hostDocument->image();
+    KisImageSP clientImage = session.clientImage();
+
+    // the clone and its source are sent in the same update
+    KisPaintLayerSP source = new KisPaintLayer(hostImage, "Source", OPACITY_OPAQUE_U8);
+    KisCloneLayerSP clone = new KisCloneLayer(source, hostImage, "Clone", OPACITY_OPAQUE_U8);
+
+    execute(hostImage,
+        new KisImageLayerAddCommand(hostImage, source, hostImage->root(), hostImage->root()->lastChild()));
+    execute(hostImage,
+        new KisImageLayerAddCommand(hostImage, clone, hostImage->root(), source));
+
+    QTRY_VERIFY_WITH_TIMEOUT(findNode(clientImage, clone->uuid()), Timeout);
+    WAIT_FOR_SAME_IMAGES(session);
+
+    KisCloneLayer *clientClone = qobject_cast<KisCloneLayer*>(findNode(clientImage, clone->uuid()).data());
+    QVERIFY(clientClone);
+    QCOMPARE(static_cast<KisNode*>(clientClone->copyFrom().data()), findNode(clientImage, source->uuid()).data());
+}
+
 void KisCollaborationTest::testNodeProperties()
 {
     Session session;
@@ -771,6 +831,38 @@ void KisCollaborationTest::testLeave()
     fillRect(clientImage, clientLayer, QRect(0, 0, 10, 10), Qt::red);
     QTest::qWait(200);
     QVERIFY(pixelColor(hostLayer, QPoint(5, 5)) != QColor(Qt::red));
+}
+
+void KisCollaborationTest::testDisconnectWithQueuedUpdates()
+{
+    Session session;
+    QVERIFY(session.waitForClients());
+
+    KisImageSP hostImage = session.hostDocument->image();
+    KisImageSP clientImage = session.clientImage();
+    KisNodeSP hostLayer = hostImage->root()->firstChild();
+    KisNodeSP clientLayer = findNode(clientImage, hostLayer->uuid());
+
+    QSignalSpy endSpy(session.clients[0].data(), SIGNAL(sigSessionEnded(QString)));
+
+    // the client is busy with a stroke when the host paints and leaves
+    clientImage->barrierLock();
+
+    fillRect(hostImage, hostLayer, QRect(0, 0, 50, 50), Qt::blue);
+    hostImage->waitForDone();
+    QVERIFY(session.host->synchronize());
+    QTest::qWait(500);
+
+    session.host->leave();
+    QTest::qWait(200);
+
+    // the session ends after the received update is applied
+    QCOMPARE(endSpy.count(), 0);
+    clientImage->unlock();
+
+    QTRY_COMPARE_WITH_TIMEOUT(endSpy.count(), 1, Timeout);
+    QCOMPARE(pixelColor(clientLayer, QPoint(25, 25)), QColor(Qt::blue));
+    QVERIFY(!KisCollaborationSession::sessionForDocument(session.clientDocuments[0]));
 }
 
 KISTEST_MAIN(KisCollaborationTest)

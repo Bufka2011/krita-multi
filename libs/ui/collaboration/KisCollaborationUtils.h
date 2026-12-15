@@ -102,13 +102,14 @@ KRITAUI_EXPORT QByteArray serializeNode(KisNodeSP node, KisDocument *workDocumen
 
 /**
  * Loads the node with \p uuid from the data written by serializeNode().
- * The returned node is not connected to any image yet.
+ * The returned node is not connected to any image yet. A clone layer is
+ * linked to a stand-in of its source, the caller should link it to the
+ * real source.
  *
  * @param workDocument a temporary document to do the work in, see serializeNode()
  */
 KRITAUI_EXPORT KisNodeSP deserializeNode(const QByteArray &data,
                                          const QUuid &uuid,
-                                         KisImageSP image,
                                          KoShapeControllerBase *shapeController,
                                          KisDocument *workDocument);
 

@@ -6,6 +6,7 @@
 
 #include "KisCollaborationSynchronizer.h"
 
+#include <QDebug>
 #include <QHash>
 #include <QSet>
 
@@ -230,6 +231,14 @@ KisNodeSP topSynchronizedChild(KisNodeSP parent, KisNodeSP except)
     return KisNodeSP();
 }
 
+bool hasAncestorIn(KisNodeSP node, const QSet<QUuid> &uuids)
+{
+    for (KisNodeSP parent = node->parent(); parent; parent = parent->parent()) {
+        if (uuids.contains(parent->uuid())) return true;
+    }
+    return false;
+}
+
 }
 
 struct KisCollaborationSynchronizer::Private
@@ -246,6 +255,9 @@ struct KisCollaborationSynchronizer::Private
     QVariantMap imageProperties;
     QVector<KisCollaborationUpdate::NodePlacement> structure;
     QHash<QUuid, NodeState> nodes;
+
+    /// the whole layer structure is sent with the next update
+    bool resendStructure {false};
 
     /// nodes received from other users that are not yet placed in the layer stack
     QHash<QUuid, KisNodeSP> detachedNodes;
@@ -280,6 +292,9 @@ struct KisCollaborationSynchronizer::Private
                               const KoColorSpace **newColorSpace,
                               KisGuidesConfig *newGuides,
                               bool *guidesChanged);
+    void linkCloneSource(KisNodeSP node,
+                         const QHash<QUuid, KisNodeSP> &receivedNodes,
+                         const QHash<QUuid, KisNodeSP> &nodes) const;
     void replaceNode(KisNodeSP oldNode, KisNodeSP newNode, KisCommandUtils::CompositeCommand *command);
     void applyStructure(const KisCollaborationUpdate &update,
                         QHash<QUuid, KisNodeSP> *nodes,
@@ -483,7 +498,8 @@ KisCollaborationUpdate KisCollaborationSynchronizer::captureChanges(bool checkCo
 
         Q_FOREACH (const KisCollaborationUpdate::NodePlacement &placement, structure) {
             auto it = oldPlacements.find(placement.uuid);
-            if (it == oldPlacements.end() || it->parent != placement.parent || it->above != placement.above) {
+            if (m_d->resendStructure || it == oldPlacements.end() ||
+                it->parent != placement.parent || it->above != placement.above) {
                 update.nodePlacements.append(placement);
             }
             if (it != oldPlacements.end()) {
@@ -495,12 +511,20 @@ KisCollaborationUpdate KisCollaborationSynchronizer::captureChanges(bool checkCo
         update.hasStructure = !update.nodePlacements.isEmpty() || !update.removedNodes.isEmpty();
     }
     m_d->structure = structure;
+    m_d->resendStructure = false;
 
     QSet<QUuid> existingNodes;
+    QSet<QUuid> unsentNodes;
 
     Q_FOREACH (KisNodeSP node, KisCollaborationUtils::synchronizedNodes(m_d->image()->root())) {
         const QUuid uuid = node->uuid();
         existingNodes.insert(uuid);
+
+        // the children of a node that could not be sent are sent with it
+        if (hasAncestorIn(node, unsentNodes)) {
+            m_d->nodes.remove(uuid);
+            continue;
+        }
 
         auto it = m_d->nodes.find(uuid);
 
@@ -526,6 +550,19 @@ KisCollaborationUpdate KisCollaborationSynchronizer::captureChanges(bool checkCo
             KisCollaborationUpdate::NodeContent content;
             content.uuid = uuid;
             content.data = KisCollaborationUtils::serializeNode(node, m_d->workDocument.data());
+
+            if (content.data.isEmpty()) {
+                /**
+                 * The others may miss the node and its place in the layer
+                 * stack now, all of it is sent again with the next update
+                 */
+                qWarning() << "KisCollaborationSynchronizer: failed to save" << node->name() << "for the other users";
+                unsentNodes.insert(uuid);
+                m_d->nodes.remove(uuid);
+                m_d->resendStructure = true;
+                continue;
+            }
+
             update.nodeContents.append(content);
 
             m_d->nodes.insert(uuid, m_d->createNodeState(node));
@@ -644,6 +681,26 @@ void KisCollaborationSynchronizer::Private::applyImageProperties(QVariantMap pro
     }
 }
 
+void KisCollaborationSynchronizer::Private::linkCloneSource(KisNodeSP node,
+                                                           const QHash<QUuid, KisNodeSP> &receivedNodes,
+                                                           const QHash<QUuid, KisNodeSP> &nodes) const
+{
+    KisCloneLayer *cloneLayer = qobject_cast<KisCloneLayer*>(node.data());
+    if (!cloneLayer) return;
+
+    // the received version of the source replaces the current one
+    const QUuid sourceUuid = cloneLayer->copyFromInfo().uuid();
+    KisNodeSP source = receivedNodes.value(sourceUuid);
+    if (!source) {
+        source = nodes.value(sourceUuid, detachedNodes.value(sourceUuid));
+    }
+
+    KisLayerSP sourceLayer = qobject_cast<KisLayer*>(source.data());
+    if (sourceLayer) {
+        cloneLayer->setCopyFrom(sourceLayer);
+    }
+}
+
 void KisCollaborationSynchronizer::Private::replaceNode(KisNodeSP oldNode,
                                                        KisNodeSP newNode,
                                                        KisCommandUtils::CompositeCommand *command)
@@ -694,12 +751,18 @@ void KisCollaborationSynchronizer::Private::applyStructure(const KisCollaboratio
 {
     KisImageSP image = this->image();
 
+    /**
+     * The snapshot does not contain our own changes yet, they will be
+     * confirmed with a newer one. Until then only the nodes added by the
+     * others are placed, so that their next changes could be applied.
+     */
+    const bool onlyAddNodes = update.structureIsSnapshot && pendingStructure;
+
     QSet<QUuid> removedNodes;
 
-    if (update.structureIsSnapshot) {
-        // our own changes will be confirmed with a newer snapshot
-        if (pendingStructure) return;
-
+    if (onlyAddNodes) {
+        // nothing is removed or moved
+    } else if (update.structureIsSnapshot) {
         removedNodes = QSet<QUuid>(nodes->keyBegin(), nodes->keyEnd());
         Q_FOREACH (const KisCollaborationUpdate::NodePlacement &placement, update.nodePlacements) {
             removedNodes.remove(placement.uuid);
@@ -710,7 +773,7 @@ void KisCollaborationSynchronizer::Private::applyStructure(const KisCollaboratio
 
     Q_FOREACH (const KisCollaborationUpdate::NodePlacement &placement, update.nodePlacements) {
         KisNodeSP node = nodes->value(placement.uuid, detachedNodes.value(placement.uuid));
-        if (!node) continue;
+        if (!node || (onlyAddNodes && node->parent())) continue;
 
         KisNodeSP parent = placement.parent.isNull() ? image->root() : nodes->value(placement.parent);
         if (!parent || parent == node || isAncestor(node, parent)) continue;
@@ -755,7 +818,10 @@ void KisCollaborationSynchronizer::Private::applyStructure(const KisCollaboratio
         touchedNodes->insert(uuid);
     }
 
-    detachedNodes.clear();
+    // the nodes that could not be placed yet wait for the confirmed snapshot
+    if (!onlyAddNodes) {
+        detachedNodes.clear();
+    }
 }
 
 void KisCollaborationSynchronizer::Private::applyNodeProperties(KisNodeSP node,
@@ -916,14 +982,27 @@ void KisCollaborationSynchronizer::applyUpdate(const KisCollaborationUpdate &upd
 
     m_d->applyImageProperties(update.imageProperties, command.data(), &newColorSpace, &newGuides, &guidesChanged);
 
+    // all the nodes are loaded first, a clone layer may come with its source
+    QHash<QUuid, KisNodeSP> receivedNodes;
+
     Q_FOREACH (const KisCollaborationUpdate::NodeContent &content, update.nodeContents) {
         if (m_d->pendingContents.contains(content.uuid)) continue;
 
         KisNodeSP node = KisCollaborationUtils::deserializeNode(content.data,
                                                                content.uuid,
-                                                               image,
                                                                m_d->document->shapeController(),
                                                                m_d->workDocument.data());
+        if (node) {
+            receivedNodes.insert(content.uuid, node);
+        }
+    }
+
+    Q_FOREACH (KisNodeSP node, receivedNodes) {
+        m_d->linkCloneSource(node, receivedNodes, nodes);
+    }
+
+    Q_FOREACH (const KisCollaborationUpdate::NodeContent &content, update.nodeContents) {
+        KisNodeSP node = receivedNodes.value(content.uuid);
         if (!node) continue;
 
         KisNodeSP oldNode = nodes.value(content.uuid);

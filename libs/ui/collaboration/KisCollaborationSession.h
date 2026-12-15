@@ -119,6 +119,7 @@ private Q_SLOTS:
 
 private:
     void welcomeJoiningPeers(const QByteArray &documentData);
+    void endClientSession();
 
 private:
     struct Private;

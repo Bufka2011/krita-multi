@@ -51,13 +51,19 @@ KisDlgCollaboration::KisDlgCollaboration(Mode mode, QWidget *parent)
         m_ui->txtAddress->setVisible(false);
         m_ui->lblHint->setText(i18n("Other users can join the session from the same local network. "
                                     "To let users join over the internet, this computer needs a "
-                                    "public IP address or the port should be forwarded to it."));
+                                    "public IP address or the port should be forwarded to it.\n\n"
+                                    "The connection is not encrypted: the image and the password "
+                                    "can be seen by anybody on the network between the users. "
+                                    "Share images only over networks you trust or over a VPN."));
     } else {
         setCaption(i18n("Join Collaboration Session"));
         setButtonText(Ok, i18n("Join"));
 
         m_ui->lblHint->setText(i18n("The shared image opens in a new window tab "
-                                    "as soon as the host accepts the connection."));
+                                    "as soon as the host accepts the connection.\n\n"
+                                    "The connection is not encrypted: the image and the password "
+                                    "can be seen by anybody on the network between the users. "
+                                    "Join only over networks you trust or over a VPN."));
     }
 
     connect(m_ui->txtUserName, SIGNAL(textChanged(QString)), SLOT(slotUpdateOkButton()));
