@@ -61,6 +61,8 @@ public:
 
     /**
      * Ends the session. The document stays open, but stops being shared.
+     * The changes already received from the others are applied first, if
+     * the image is busy, the session ends a bit later.
      */
     void leave();
 
@@ -107,6 +109,9 @@ Q_SIGNALS:
     /// The session has ended, \p reason is empty if it was ended by the user
     void sigSessionEnded(const QString &reason);
 
+    /// Some changes could not be sent to the other users
+    void sigSynchronizationFailed(const QString &message);
+
 private Q_SLOTS:
     void slotNewConnection();
     void slotMessageReceived(const QByteArray &message);
@@ -119,7 +124,9 @@ private Q_SLOTS:
 
 private:
     void welcomeJoiningPeers(const QByteArray &documentData);
-    void endClientSession();
+    void closeConnections();
+    void endWhenReceivedUpdatesApplied();
+    void endSession();
 
 private:
     struct Private;

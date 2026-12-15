@@ -129,7 +129,7 @@ struct KisCollaborationSession::Private
     KisCollaborationConnection *hostConnection {nullptr};
     quint32 nextSequence {1};
 
-    /// the connection is closed, the session ends after applying the received updates
+    /// the connections are closed, the session ends after applying the received updates
     bool isEnding {false};
     QString endReason;
 
@@ -218,6 +218,13 @@ void KisCollaborationSession::join(const QString &address, quint16 port, const Q
 
 void KisCollaborationSession::leave()
 {
+    closeConnections();
+    m_d->endReason = QString();
+    endWhenReceivedUpdatesApplied();
+}
+
+void KisCollaborationSession::closeConnections()
+{
     if (m_d->server) {
         m_d->server->close();
     }
@@ -225,35 +232,30 @@ void KisCollaborationSession::leave()
     Q_FOREACH (KisCollaborationConnection *connection, m_d->clientIds.keys()) {
         connection->disconnect(this);
         connection->close();
+        connection->deleteLater();
     }
+    m_d->clientIds.clear();
+    m_d->welcomedPeers.clear();
+    m_d->joiningPeers.clear();
 
     if (m_d->hostConnection) {
         m_d->hostConnection->disconnect(this);
         m_d->hostConnection->close();
+        m_d->hostConnection->deleteLater();
+        m_d->hostConnection = nullptr;
     }
+}
 
-    const bool wasActive = m_d->isActive;
-
-    m_d->isActive = false;
-    m_d->isEnding = false;
-    m_d->peers.clear();
-    m_d->incomingUpdates.clear();
-
-    if (m_d->document) {
-        m_d->document->disconnect(this);
-        m_d->document->undoStack()->disconnect(this);
-        if (m_d->document->image()) {
-            m_d->document->image()->disconnect(this);
-        }
+void KisCollaborationSession::endWhenReceivedUpdatesApplied()
+{
+    /**
+     * The updates received before the connections were closed are still
+     * applied. If the image is busy, it happens later, see slotSynchronize().
+     */
+    m_d->isEnding = true;
+    if (!m_d->document || m_d->incomingUpdates.isEmpty() || synchronize()) {
+        endSession();
     }
-
-    if (wasActive) {
-        Q_EMIT sigPeersChanged();
-        Q_EMIT sigCursorsChanged();
-    }
-    Q_EMIT sigSessionEnded(QString());
-
-    deleteLater();
 }
 
 KisCollaborationSession *KisCollaborationSession::sessionForDocument(KisDocument *document)
@@ -533,20 +535,8 @@ void KisCollaborationSession::slotConnectionClosed(const QString &errorString)
         m_d->endReason = errorString.isEmpty() ?
             i18n("The connection to the host was closed.") : errorString;
 
-        if (m_d->hostConnection) {
-            m_d->hostConnection->disconnect(this);
-            m_d->hostConnection->deleteLater();
-            m_d->hostConnection = nullptr;
-        }
-
-        /**
-         * The updates received before the connection was closed are still
-         * applied. If the image is busy, it happens later, see slotSynchronize().
-         */
-        m_d->isEnding = true;
-        if (m_d->incomingUpdates.isEmpty() || synchronize()) {
-            endClientSession();
-        }
+        closeConnections();
+        endWhenReceivedUpdatesApplied();
         return;
     }
 
@@ -601,7 +591,7 @@ void KisCollaborationSession::slotRequestSynchronization()
 void KisCollaborationSession::slotSynchronize()
 {
     if (synchronize() && m_d->isEnding) {
-        endClientSession();
+        endSession();
     }
 }
 
@@ -616,6 +606,7 @@ bool KisCollaborationSession::synchronize()
     }
 
     m_d->isSynchronizing = true;
+    QStringList failedNodes;
 
     /**
      * The host takes the synchronized state when the image is idle for the
@@ -631,6 +622,7 @@ bool KisCollaborationSession::synchronize()
         m_d->undoStackChanged = false;
 
         KisCollaborationUpdate update = m_d->synchronizer->captureChanges(checkContent);
+        failedNodes = m_d->synchronizer->takeFailedNodes();
 
         if (!update.isEmpty()) {
             update.actionName = m_d->actionName;
@@ -704,6 +696,11 @@ bool KisCollaborationSession::synchronize()
 
     m_d->isSynchronizing = false;
 
+    if (!failedNodes.isEmpty()) {
+        Q_EMIT sigSynchronizationFailed(i18n("Could not share these layers with the other users: %1",
+                                             failedNodes.join(", ")));
+    }
+
     return true;
 }
 
@@ -745,9 +742,11 @@ void KisCollaborationSession::welcomeJoiningPeers(const QByteArray &documentData
     Q_EMIT sigPeersChanged();
 }
 
-void KisCollaborationSession::endClientSession()
+void KisCollaborationSession::endSession()
 {
     // the session ends, but the document stays open
+    const bool wasActive = m_d->isActive;
+
     m_d->isActive = false;
     m_d->isEnding = false;
     m_d->peers.clear();
@@ -756,11 +755,15 @@ void KisCollaborationSession::endClientSession()
     if (m_d->document) {
         m_d->document->disconnect(this);
         m_d->document->undoStack()->disconnect(this);
-        m_d->document->image()->disconnect(this);
+        if (m_d->document->image()) {
+            m_d->document->image()->disconnect(this);
+        }
     }
 
-    Q_EMIT sigPeersChanged();
-    Q_EMIT sigCursorsChanged();
+    if (wasActive) {
+        Q_EMIT sigPeersChanged();
+        Q_EMIT sigCursorsChanged();
+    }
     Q_EMIT sigSessionEnded(m_d->endReason);
 
     deleteLater();

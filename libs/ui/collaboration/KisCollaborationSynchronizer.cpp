@@ -101,6 +101,9 @@ struct PendingDevice {
     QByteArray defaultPixel;
 };
 
+/// how many times a node that cannot be saved is tried before giving up
+const int MaxSaveAttempts = 3;
+
 int floorDivide(int value, int divisor)
 {
     return value >= 0 ? value / divisor : -((-value - 1) / divisor) - 1;
@@ -256,8 +259,14 @@ struct KisCollaborationSynchronizer::Private
     QVector<KisCollaborationUpdate::NodePlacement> structure;
     QHash<QUuid, NodeState> nodes;
 
-    /// the whole layer structure is sent with the next update
-    bool resendStructure {false};
+    /// the nodes whose place in the layer stack is sent with the next update
+    QSet<QUuid> unsentPlacements;
+
+    /// the number of failed attempts to save a node for the others
+    QHash<QUuid, int> saveFailures;
+
+    /// the names of the nodes that could not be sent at all
+    QStringList failedNodes;
 
     /// nodes received from other users that are not yet placed in the layer stack
     QHash<QUuid, KisNodeSP> detachedNodes;
@@ -498,7 +507,7 @@ KisCollaborationUpdate KisCollaborationSynchronizer::captureChanges(bool checkCo
 
         Q_FOREACH (const KisCollaborationUpdate::NodePlacement &placement, structure) {
             auto it = oldPlacements.find(placement.uuid);
-            if (m_d->resendStructure || it == oldPlacements.end() ||
+            if (m_d->unsentPlacements.contains(placement.uuid) || it == oldPlacements.end() ||
                 it->parent != placement.parent || it->above != placement.above) {
                 update.nodePlacements.append(placement);
             }
@@ -511,7 +520,7 @@ KisCollaborationUpdate KisCollaborationSynchronizer::captureChanges(bool checkCo
         update.hasStructure = !update.nodePlacements.isEmpty() || !update.removedNodes.isEmpty();
     }
     m_d->structure = structure;
-    m_d->resendStructure = false;
+    m_d->unsentPlacements.clear();
 
     QSet<QUuid> existingNodes;
     QSet<QUuid> unsentNodes;
@@ -523,6 +532,7 @@ KisCollaborationUpdate KisCollaborationSynchronizer::captureChanges(bool checkCo
         // the children of a node that could not be sent are sent with it
         if (hasAncestorIn(node, unsentNodes)) {
             m_d->nodes.remove(uuid);
+            m_d->unsentPlacements.insert(uuid);
             continue;
         }
 
@@ -552,17 +562,28 @@ KisCollaborationUpdate KisCollaborationSynchronizer::captureChanges(bool checkCo
             content.data = KisCollaborationUtils::serializeNode(node, m_d->workDocument.data());
 
             if (content.data.isEmpty()) {
-                /**
-                 * The others may miss the node and its place in the layer
-                 * stack now, all of it is sent again with the next update
-                 */
                 qWarning() << "KisCollaborationSynchronizer: failed to save" << node->name() << "for the other users";
-                unsentNodes.insert(uuid);
-                m_d->nodes.remove(uuid);
-                m_d->resendStructure = true;
+
+                if (++m_d->saveFailures[uuid] < MaxSaveAttempts) {
+                    /**
+                     * The others may miss the node and its place in the
+                     * layer stack now, both are sent again with the next
+                     * update together with the children of the node
+                     */
+                    unsentNodes.insert(uuid);
+                    m_d->nodes.remove(uuid);
+                    m_d->unsentPlacements.insert(uuid);
+                    continue;
+                }
+
+                // the node is not tried again until it changes
+                m_d->saveFailures.remove(uuid);
+                m_d->failedNodes.append(node->name());
+                m_d->nodes.insert(uuid, m_d->createNodeState(node));
                 continue;
             }
 
+            m_d->saveFailures.remove(uuid);
             update.nodeContents.append(content);
 
             m_d->nodes.insert(uuid, m_d->createNodeState(node));
@@ -1150,6 +1171,13 @@ void KisCollaborationSynchronizer::confirmPendingUpdates(quint32 sequence)
     if (m_d->pendingStructure <= sequence) {
         m_d->pendingStructure = 0;
     }
+}
+
+QStringList KisCollaborationSynchronizer::takeFailedNodes()
+{
+    const QStringList failedNodes = m_d->failedNodes;
+    m_d->failedNodes.clear();
+    return failedNodes;
 }
 
 bool KisCollaborationSynchronizer::hasPendingUpdates() const

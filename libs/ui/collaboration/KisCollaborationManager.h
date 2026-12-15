@@ -45,6 +45,7 @@ private Q_SLOTS:
     void slotPeersChanged();
     void slotCursorsChanged();
     void slotSessionEnded(const QString &reason);
+    void slotSynchronizationFailed(const QString &message);
 
 private:
     void updateSession();

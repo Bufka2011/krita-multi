@@ -865,4 +865,37 @@ void KisCollaborationTest::testDisconnectWithQueuedUpdates()
     QVERIFY(!KisCollaborationSession::sessionForDocument(session.clientDocuments[0]));
 }
 
+void KisCollaborationTest::testLeaveWithQueuedUpdates()
+{
+    Session session;
+    QVERIFY(session.waitForClients());
+
+    KisImageSP hostImage = session.hostDocument->image();
+    KisImageSP clientImage = session.clientImage();
+    KisNodeSP hostLayer = hostImage->root()->firstChild();
+    KisNodeSP clientLayer = findNode(clientImage, hostLayer->uuid());
+
+    QSignalSpy endSpy(session.clients[0].data(), SIGNAL(sigSessionEnded(QString)));
+
+    // the client leaves during a stroke, after the host has painted
+    clientImage->barrierLock();
+
+    fillRect(hostImage, hostLayer, QRect(0, 0, 50, 50), Qt::green);
+    hostImage->waitForDone();
+    QVERIFY(session.host->synchronize());
+    QTest::qWait(500);
+
+    session.clients[0]->leave();
+    QTest::qWait(200);
+
+    // the session ends after the received update is applied
+    QCOMPARE(endSpy.count(), 0);
+    clientImage->unlock();
+
+    QTRY_COMPARE_WITH_TIMEOUT(endSpy.count(), 1, Timeout);
+    QCOMPARE(endSpy.first().first().toString(), QString());
+    QCOMPARE(pixelColor(clientLayer, QPoint(25, 25)), QColor(Qt::green));
+    QTRY_VERIFY_WITH_TIMEOUT(session.host->peers().isEmpty(), Timeout);
+}
+
 KISTEST_MAIN(KisCollaborationTest)

@@ -33,6 +33,7 @@ private Q_SLOTS:
     void testCursors();
     void testLeave();
     void testDisconnectWithQueuedUpdates();
+    void testLeaveWithQueuedUpdates();
 };
 
 #endif // KISCOLLABORATIONTEST_H

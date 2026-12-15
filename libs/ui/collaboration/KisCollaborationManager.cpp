@@ -221,6 +221,7 @@ void KisCollaborationManager::updateSession()
         connect(m_session, SIGNAL(sigPeersChanged()), SLOT(slotPeersChanged()));
         connect(m_session, SIGNAL(sigCursorsChanged()), SLOT(slotCursorsChanged()));
         connect(m_session, SIGNAL(sigSessionEnded(QString)), SLOT(slotSessionEnded(QString)));
+        connect(m_session, SIGNAL(sigSynchronizationFailed(QString)), SLOT(slotSynchronizationFailed(QString)));
 
         Q_FOREACH (const KisCollaborationSession::Peer &peer, m_session->peers()) {
             m_peerNames.insert(peer.id, peer.name);
@@ -257,6 +258,11 @@ void KisCollaborationManager::slotCursorsChanged()
     if (m_imageView && m_imageView->canvasBase()) {
         m_imageView->canvasBase()->updateCanvas();
     }
+}
+
+void KisCollaborationManager::slotSynchronizationFailed(const QString &message)
+{
+    m_viewManager->showFloatingMessage(message, QIcon(), 10000, KisFloatingMessage::High);
 }
 
 void KisCollaborationManager::slotSessionEnded(const QString &reason)

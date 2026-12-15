@@ -9,6 +9,7 @@
 
 #include <QObject>
 #include <QScopedPointer>
+#include <QStringList>
 
 #include <kis_types.h>
 #include <kritaui_export.h>
@@ -88,6 +89,13 @@ public:
     void confirmPendingUpdates(quint32 sequence);
 
     bool hasPendingUpdates() const;
+
+    /**
+     * @return the names of the nodes that could not be saved for the other
+     *         users since the last call. A node is tried a few times before
+     *         it gets here, then again only after it changes.
+     */
+    QStringList takeFailedNodes();
 
 private:
     struct Private;
