@@ -95,6 +95,20 @@ bool KisCollaborationManager::eventFilter(QObject *watched, QEvent *event)
     bool cursorVisible = true;
 
     switch (event->type()) {
+    case QEvent::MouseButtonPress:
+    case QEvent::TabletPress:
+        m_session->setPainting(true);
+        break;
+    case QEvent::MouseButtonRelease:
+    case QEvent::TabletRelease:
+        m_session->setPainting(false);
+        cursorChanged = false;
+        break;
+    default:
+        break;
+    }
+
+    switch (event->type()) {
     case QEvent::MouseMove:
     case QEvent::MouseButtonPress:
         m_cursorPosition = static_cast<QMouseEvent*>(event)->localPos();
@@ -203,6 +217,7 @@ void KisCollaborationManager::updateSession()
     if (session == m_session) return;
 
     if (m_session) {
+        m_session->setPainting(false);
         m_session->disconnect(this);
     }
 
@@ -220,6 +235,7 @@ void KisCollaborationManager::updateSession()
     if (m_session) {
         connect(m_session, SIGNAL(sigPeersChanged()), SLOT(slotPeersChanged()));
         connect(m_session, SIGNAL(sigCursorsChanged()), SLOT(slotCursorsChanged()));
+        connect(m_session, SIGNAL(sigStrokePreviewsChanged()), SLOT(slotCursorsChanged()));
         connect(m_session, SIGNAL(sigSessionEnded(QString)), SLOT(slotSessionEnded(QString)));
         connect(m_session, SIGNAL(sigSynchronizationFailed(QString)), SLOT(slotSynchronizationFailed(QString)));
 

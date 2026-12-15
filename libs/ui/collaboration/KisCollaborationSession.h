@@ -8,6 +8,7 @@
 #define KISCOLLABORATIONSESSION_H
 
 #include <QColor>
+#include <QImage>
 #include <QObject>
 #include <QPointer>
 #include <QPointF>
@@ -38,12 +39,22 @@ class KRITAUI_EXPORT KisCollaborationSession : public QObject
 {
     Q_OBJECT
 public:
+    /// A piece of a stroke another user is still painting
+    struct StrokePreviewPatch {
+        /// the image pixels covered by the patch
+        QRect rect;
+        /// sRGB pixels, smaller than the rect if the stroke uses the instant preview
+        QImage image;
+    };
+
     struct Peer {
         quint32 id {0};
         QString name;
         QColor color;
         bool cursorVisible {false};
         QPointF cursorPosition;
+        /// the stroke being painted, drawn over the image in the order of the patches
+        QList<StrokePreviewPatch> strokePreview;
     };
 
 public:
@@ -93,6 +104,13 @@ public:
     void setCursor(const QPointF &position, bool visible);
 
     /**
+     * Tells if the user is pressing a mouse or pen button on the canvas.
+     * The strokes painted meanwhile are shown to the others while they
+     * are being painted, not only when they are finished.
+     */
+    void setPainting(bool painting);
+
+    /**
      * Sends the local changes and applies the remote ones right away
      * if the image is idle. Normally it happens automatically, the
      * function is mostly useful for testing.
@@ -129,6 +147,9 @@ Q_SIGNALS:
     void sigPeersChanged();
     void sigCursorsChanged();
 
+    /// The strokes the other users are painting have changed
+    void sigStrokePreviewsChanged();
+
     /// The session has ended, \p reason is empty if it was ended by the user
     void sigSessionEnded(const QString &reason);
 
@@ -141,6 +162,8 @@ private Q_SLOTS:
     void slotConnectionClosed(const QString &errorString);
     void slotUndoIndexChanged(int index);
     void slotRequestSynchronization();
+    void slotImageUpdated(const QRect &rect);
+    void slotClearFinishedStrokePreviews();
     void slotSynchronize();
     void slotSendCursor();
     void slotDocumentDestroyed();
@@ -151,6 +174,11 @@ private:
     void flushQueuedChanges();
     void handleChange(KisCollaborationChange *change, KisCollaborationActionDataSP action, const QString &actionName);
     void sendUpdate(const KisCollaborationUpdate &update);
+    void sendStrokePreview();
+    void sendStrokePreviewEnd();
+    void receiveStrokePreview(quint32 authorId, const QByteArray &patchesData);
+    void receiveStrokePreviewEnd(quint32 authorId);
+    void finishStrokePreview(quint32 authorId);
     void installUndoStore();
     void closeConnections();
     void endWhenReceivedUpdatesApplied();

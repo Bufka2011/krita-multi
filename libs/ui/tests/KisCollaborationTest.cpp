@@ -111,6 +111,28 @@ void execute(KisImageSP image, KUndo2Command *command)
     image->unlock();
 }
 
+/**
+ * @return the color of the stroke preview of the user \p name at \p point,
+ *         an invalid color if the preview doesn't cover the point
+ */
+QColor strokePreviewColor(KisCollaborationSession *session, const QString &name, const QPoint &point)
+{
+    QColor color;
+
+    Q_FOREACH (const KisCollaborationSession::Peer &peer, session->peers()) {
+        if (peer.name != name) continue;
+
+        Q_FOREACH (const KisCollaborationSession::StrokePreviewPatch &patch, peer.strokePreview) {
+            if (patch.rect.contains(point)) {
+                const QPoint pixel = point - patch.rect.topLeft();
+                color = patch.image.pixelColor(pixel.x() * patch.image.width() / patch.rect.width(),
+                                               pixel.y() * patch.image.height() / patch.rect.height());
+            }
+        }
+    }
+    return color;
+}
+
 QColor pixelColor(KisNodeSP node, const QPoint &point)
 {
     ReadLocker locker(node->image());
@@ -920,6 +942,46 @@ void KisCollaborationTest::testCursors()
     session.host->setCursor(QPointF(1, 2), true);
     QTRY_VERIFY_WITH_TIMEOUT(session.clients[0]->peers().first().cursorVisible, Timeout);
     QCOMPARE(session.clients[0]->peers().first().cursorPosition, QPointF(1, 2));
+}
+
+void KisCollaborationTest::testStrokePreview()
+{
+    Session session(2);
+    QVERIFY(session.waitForClients());
+
+    KisImageSP hostImage = session.hostDocument->image();
+    KisImageSP painterImage = session.clientImage(0);
+    KisNodeSP hostLayer = hostImage->root()->firstChild();
+    KisNodeSP painterLayer = findNode(painterImage, hostLayer->uuid());
+    KisNodeSP watcherLayer = findNode(session.clientImage(1), hostLayer->uuid());
+
+    // the first client presses the pen and paints, the stroke is not finished yet
+    session.clients[0]->setPainting(true);
+    KisStrokeId stroke = painterImage->startStroke(new KisStrokeStrategy(QLatin1String("painting")));
+
+    painterLayer->paintDevice()->fill(QRect(10, 10, 40, 30), KoColor(Qt::red, painterLayer->colorSpace()));
+    painterLayer->setDirty(QRect(10, 10, 40, 30));
+
+    // the others see the stroke while it is being painted
+    QTRY_COMPARE_WITH_TIMEOUT(strokePreviewColor(session.host, "Client 1", QPoint(20, 20)),
+                              QColor(Qt::red), Timeout);
+    QTRY_COMPARE_WITH_TIMEOUT(strokePreviewColor(session.clients[1].data(), "Client 1", QPoint(20, 20)),
+                              QColor(Qt::red), Timeout);
+    QVERIFY(!strokePreviewColor(session.host, "Client 1", QPoint(100, 100)).isValid());
+
+    // the preview is not a part of their images
+    QVERIFY(pixelColor(hostLayer, QPoint(20, 20)) != QColor(Qt::red));
+    QVERIFY(pixelColor(watcherLayer, QPoint(20, 20)) != QColor(Qt::red));
+
+    // the finished stroke replaces the preview
+    session.clients[0]->setPainting(false);
+    painterImage->endStroke(stroke);
+
+    QTRY_COMPARE_WITH_TIMEOUT(pixelColor(watcherLayer, QPoint(20, 20)), QColor(Qt::red), Timeout);
+    QCOMPARE(pixelColor(hostLayer, QPoint(20, 20)), QColor(Qt::red));
+
+    QTRY_VERIFY_WITH_TIMEOUT(!strokePreviewColor(session.host, "Client 1", QPoint(20, 20)).isValid(), Timeout);
+    QTRY_VERIFY_WITH_TIMEOUT(!strokePreviewColor(session.clients[1].data(), "Client 1", QPoint(20, 20)).isValid(), Timeout);
 }
 
 void KisCollaborationTest::testLeave()

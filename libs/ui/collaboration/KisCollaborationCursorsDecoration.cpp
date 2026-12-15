@@ -39,6 +39,21 @@ void KisCollaborationCursorsDecoration::drawDecoration(QPainter &gc, const QRect
     KisCollaborationSession *session = KisCollaborationSession::sessionForDocument(view()->document());
     if (!session) return;
 
+    const QList<KisCollaborationSession::Peer> peers = session->peers();
+
+    // the strokes the others are still painting, the finished ones are in the image
+    gc.save();
+    gc.setTransform(converter->imageToWidgetTransform());
+    gc.setRenderHint(QPainter::SmoothPixmapTransform);
+
+    Q_FOREACH (const KisCollaborationSession::Peer &peer, peers) {
+        Q_FOREACH (const KisCollaborationSession::StrokePreviewPatch &patch, peer.strokePreview) {
+            gc.drawImage(QRectF(patch.rect), patch.image);
+        }
+    }
+
+    gc.restore();
+
     const qreal thickness = decorationThickness();
 
     // an arrow pointing to the top-left corner, like the usual mouse cursor
@@ -55,7 +70,7 @@ void KisCollaborationCursorsDecoration::drawDecoration(QPainter &gc, const QRect
 
     const QFontMetricsF metrics(gc.font());
 
-    Q_FOREACH (const KisCollaborationSession::Peer &peer, session->peers()) {
+    Q_FOREACH (const KisCollaborationSession::Peer &peer, peers) {
         if (!peer.cursorVisible) continue;
 
         const QPointF position = converter->imageToWidget(peer.cursorPosition);

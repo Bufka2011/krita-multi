@@ -11,7 +11,8 @@
 
 /**
  * Paints the cursors of the other users of the collaboration
- * session that shares the document of the view.
+ * session that shares the document of the view and the strokes
+ * they are still painting.
  */
 class KisCollaborationCursorsDecoration : public KisCanvasDecoration
 {
