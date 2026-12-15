@@ -1501,7 +1501,7 @@ void KisViewManager::openResourcesDirectory()
 
         mbox.setText(i18nc("@info resource folder",
             "<p>You are using the Microsoft Store package version of Krita. "
-            "Even though Krita can be configured to place resources under the "
+            "Even though Krita Net can be configured to place resources under the "
             "user AppData location, Windows may actually store the files "
             "inside a private app location.</p>\n"
             "<p>You should check both locations to determine where "

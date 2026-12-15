@@ -311,8 +311,8 @@
                </property>
                <property name="toolTip">
                 <string>How sensitive should the duplicate frame filter be when determining
-which frames are added to Krita.
-The higher the sensitivity, the more frames are added to Krita.</string>
+which frames are added to Krita Net.
+The higher the sensitivity, the more frames are added to Krita Net.</string>
                </property>
               </widget>
              </item>

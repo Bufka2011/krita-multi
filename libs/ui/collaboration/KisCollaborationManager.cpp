@@ -139,7 +139,7 @@ void KisCollaborationManager::slotHost()
     if (!session->startHosting(document, dialog.port(), dialog.password(), &errorMessage)) {
         delete session;
         QMessageBox::warning(m_viewManager->mainWindow(),
-                             i18nc("@title:window", "Krita"),
+                             i18nc("@title:window", "Krita Net"),
                              i18n("Could not start the collaboration session: %1", errorMessage));
         return;
     }
@@ -152,7 +152,7 @@ void KisCollaborationManager::slotHost()
         i18n("The image is shared on port %1. Other users can join it using one of these addresses: %2",
              QString::number(session->port()), addresses.join(", "));
 
-    QMessageBox::information(m_viewManager->mainWindow(), i18nc("@title:window", "Krita"), message);
+    QMessageBox::information(m_viewManager->mainWindow(), i18nc("@title:window", "Krita Net"), message);
 }
 
 void KisCollaborationManager::slotJoin()
@@ -280,7 +280,7 @@ void KisCollaborationManager::slotSessionEnded(const QString &reason)
         m_viewManager->showFloatingMessage(i18n("The collaboration session has ended"), QIcon());
     } else {
         QMessageBox::warning(m_viewManager->mainWindow(),
-                             i18nc("@title:window", "Krita"),
+                             i18nc("@title:window", "Krita Net"),
                              i18n("The collaboration session has ended: %1", reason));
     }
 

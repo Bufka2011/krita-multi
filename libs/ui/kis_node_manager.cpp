@@ -1318,7 +1318,7 @@ void KisNodeManager::Private::saveDeviceAsImage(KisPaintDeviceSP device,
 
     if (!doc->exportDocumentSync(filename, mimefilter.toLatin1())) {
         QMessageBox::warning(qApp->activeWindow(),
-                             i18nc("@title:window", "Krita"),
+                             i18nc("@title:window", "Krita Net"),
                              i18n("Could not save the layer. %1", doc->errorMessage().toUtf8().data()),
                              QMessageBox::Ok);
 
@@ -1381,7 +1381,7 @@ void KisNodeManager::saveVectorLayerAsImage()
 
     SvgWriter writer(shapes);
     if (!writer.save(filename, sizeInPt, true)) {
-        QMessageBox::warning(qApp->activeWindow(), i18nc("@title:window", "Krita"), i18n("Could not save to svg: %1", filename));
+        QMessageBox::warning(qApp->activeWindow(), i18nc("@title:window", "Krita Net"), i18n("Could not save to svg: %1", filename));
     }
 }
 

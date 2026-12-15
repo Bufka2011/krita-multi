@@ -32,7 +32,7 @@ QString DlgCrashLog::originalFileName()
 QString DlgCrashLog::captionText()
 {
     return i18nc("Caption of the dialog with crash log for bug reports",
-                 "Krita Crash Log: please paste this information to the bug report");
+                 "Krita Net Crash Log: please paste this information to the bug report");
 }
 
 QString DlgCrashLog::replacementWarningText() { return "No Crashes!\n"; }

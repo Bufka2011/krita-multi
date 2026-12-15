@@ -38,7 +38,7 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 #define KRITA_PRODUCT_VERSION KRITA_FILE_VERSION
 #define KRITA_PRODUCT_VERSION_STR KRITA_FILE_VERSION_STR
 
-#define KRITA_DESCRIPTION_STR "Krita digital painting application"
+#define KRITA_DESCRIPTION_STR "Krita Net digital painting application"
 #define KRITA_FOUNDATION_STR "Krita Foundation"
 
 
@@ -69,7 +69,7 @@ BEGIN
             VALUE "InternalName", "krita"
             VALUE "LegalCopyright", KRITA_FOUNDATION_STR
             VALUE "OriginalFilename", "krita.exe"
-            VALUE "ProductName", "Krita"
+            VALUE "ProductName", "Krita Net"
             VALUE "ProductVersion", KRITA_PRODUCT_VERSION_STR
         END
     END

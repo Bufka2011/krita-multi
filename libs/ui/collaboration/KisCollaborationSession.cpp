@@ -394,7 +394,7 @@ void KisCollaborationSession::slotMessageReceived(const QByteArray &message)
 
             QString rejectReason;
             if (stream.status() != QDataStream::Ok || version != Version) {
-                rejectReason = i18n("The host uses a different version of Krita.");
+                rejectReason = i18n("The host uses a different version of Krita Net.");
             } else if (password != m_d->password) {
                 rejectReason = i18n("Wrong password.");
             }

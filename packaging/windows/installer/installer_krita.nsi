@@ -38,10 +38,10 @@ ManifestDPIAware false
 !endif
 !define KRTIA_PUBLISHER "Krita Foundation"
 !ifdef KRITA_INSTALLER_64
-	!define KRITA_PRODUCTNAME "Krita (x64)"
+	!define KRITA_PRODUCTNAME "Krita Net (x64)"
 	!define KRITA_UNINSTALL_REGKEY "Krita_x64"
 !else
-	!define KRITA_PRODUCTNAME "Krita (x86)"
+	!define KRITA_PRODUCTNAME "Krita Net (x86)"
 	!define KRITA_UNINSTALL_REGKEY "Krita_x86"
 !endif
 
@@ -85,7 +85,7 @@ Var CreateDesktopIcon
 !define MUI_PAGE_CUSTOMFUNCTION_PRE  func_ShellExLicensePage_Init
 !define MUI_PAGE_HEADER_TEXT "$(ShellExLicensePageHeader)"
 !insertmacro MUI_PAGE_LICENSE "license.rtf"
-!define MUI_STARTMENUPAGE_DEFAULTFOLDER "Krita"
+!define MUI_STARTMENUPAGE_DEFAULTFOLDER "Krita Net"
 !define MUI_STARTMENUPAGE_REGISTRY_ROOT HKLM
 !define MUI_STARTMENUPAGE_REGISTRY_KEY "Software\Krita"
 !define MUI_STARTMENUPAGE_REGISTRY_VALUENAME "StartMenuFolder"

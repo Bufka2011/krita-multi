@@ -8,7 +8,7 @@
     <name>Krita Foundation</name>
   </developer>
   <update_contact>foundation@krita.org</update_contact>
-  <name>Krita</name>
+  <name>Krita Net</name>
   <name xml:lang="ar">كريتا</name>
   <name xml:lang="bg">Krita</name>
   <name xml:lang="ca">Krita</name>
@@ -95,7 +95,7 @@
   <summary xml:lang="zh-CN">自由开源的数字绘画软件</summary>
   <summary xml:lang="zh-TW">數位繪圖，自由創作</summary>
   <description>
-    <p>Krita is the full-featured digital art studio.</p>
+    <p>Krita Net is the full-featured digital art studio.</p>
     <p xml:lang="ar">كريتا هو استديو فنون رقميّة بمزايا شاملة.</p>
     <p xml:lang="bg">Krita е пълнофункционално студио за дигитално изкуство.</p>
     <p xml:lang="bs">Krita je potpuni digitalni umjetnički studio.</p>

@@ -67,7 +67,7 @@ KisSplashScreen::KisSplashScreen(int height, QWidget *parent, Qt::WindowFlags f)
     : QWidget(parent, f)
       , m_versionHtml(qApp->applicationVersion().toHtmlEscaped())
 {
-    setWindowTitle(i18n("Krita"));
+    setWindowTitle(i18n("Krita Net"));
 #ifndef Q_OS_MACOS
     setWindowIcon(KisIconUtils::loadIcon("krita-branding"));
 #endif

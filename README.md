@@ -4,9 +4,9 @@
 | ------------------- | ---------------- | ------ | ------- |
 | Pipeline | [![pipeline status](https://invent.kde.org/graphics/krita/badges/master/pipeline.svg)](https://invent.kde.org/graphics/krita/-/commits/master) | [![pipeline status](https://invent.kde.org/graphics/krita/badges/krita/5.2/pipeline.svg)](https://invent.kde.org/graphics/krita/-/commits/krita/5.2) | [![Latest Release](https://invent.kde.org/graphics/krita/-/badges/release.svg)](https://invent.kde.org/graphics/krita/-/releases) |
 
-# Krita Multi
+# Krita Net
 
-Krita Multi is a fork of [Krita](https://invent.kde.org/graphics/krita) with real-time multiplayer: several users can edit the same image over a local network or the internet and see each other's cursors. Use File → Collaboration → Host / Join.
+Krita Net is a fork of [Krita](https://invent.kde.org/graphics/krita) with real-time multiplayer: several users can edit the same image over a local network or the internet and see each other's cursors. Use File → Collaboration → Host / Join.
 
 Krita is a free and open source digital painting application. It is for artists who want to create professional work from start to end. Krita is used by comic book artists, illustrators, concept artists, matte and texture painters and in the digital VFX industry.
 
