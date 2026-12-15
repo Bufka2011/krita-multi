@@ -1,4 +1,4 @@
-![Picture](https://krita.org/images/krita-logo-light.svg)
+![Krita Net](.github/krita-net-logo.svg)
 
 | CI Name     | Master | Stable | Release |
 | ------------------- | ---------------- | ------ | ------- |
