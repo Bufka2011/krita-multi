@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: CC0-1.0
 #
-# Builds Krita on Linux for every push and pull request, like the
-# linux-build job on invent.kde.org does. KDE's CI uses the prebuilt
-# krita-deps; here the dependencies come from the Ubuntu archive instead.
+# Builds Krita on Linux for every push to master and every pull
+# request, like the linux-build job on invent.kde.org does. KDE's CI
+# uses the prebuilt krita-deps; here the dependencies come from the
+# Ubuntu archive instead.
 
 name: Linux build
 
 on:
+  # pull requests build through pull_request only, so a push to a
+  # branch with an open pull request does not build twice
   push:
+    branches:
+      - master
   pull_request:
   workflow_dispatch:
 

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: CC0-1.0
 #
-# Builds Krita on macOS for every push and pull request, like the
-# macos-build jobs of build-tools/ci-scripts/macos.yml do on
-# invent.kde.org: the same KDE CI scripts build Krita against the
+# Builds Krita on macOS for every push to master and every pull
+# request, like the macos-build jobs of build-tools/ci-scripts/macos.yml
+# do on invent.kde.org: the same KDE CI scripts build Krita against the
 # prebuilt krita-deps from KDE's package registry and make a .dmg.
 #
 # Differences from KDE's CI: the app and the .dmg are not signed or
@@ -12,7 +12,11 @@
 name: macOS build
 
 on:
+  # pull requests build through pull_request only, so a push to a
+  # branch with an open pull request does not build twice
   push:
+    branches:
+      - master
   pull_request:
   workflow_dispatch:
 
