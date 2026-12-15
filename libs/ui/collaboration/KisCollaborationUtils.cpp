@@ -392,9 +392,8 @@ static void releaseWorkImage(KisDocument *document)
     document->setCurrentImage(emptyImage);
 }
 
-QByteArray serializeNode(KisNodeSP node, KisDocument *document)
+QByteArray serializeNode(KisNodeSP node, KisImageSP image, KisDocument *document)
 {
-    KisImageSP image = node->image();
     KIS_SAFE_ASSERT_RECOVER_RETURN_VALUE(image, QByteArray());
 
     KisImageSP tempImage = new KisImage(document->createUndoStore(),

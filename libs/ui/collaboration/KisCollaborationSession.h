@@ -15,7 +15,10 @@
 
 #include <kritaui_export.h>
 
+#include "KisCollaborationActionCommand.h"
+
 class KisDocument;
+struct KisCollaborationChange;
 
 /**
  * A collaboration session lets several users edit the same document
@@ -99,6 +102,26 @@ public:
      */
     bool synchronize();
 
+    /**
+     * Captures the changes made by the command just added to the undo
+     * history into \p action. It is called by KisCollaborationUndoStore,
+     * from the thread of a stroke too.
+     */
+    void captureActionChanges(KisCollaborationActionDataSP action);
+
+    /**
+     * Captures and sends the local changes that are not captured yet. It must
+     * be called from the GUI thread while the image is locked.
+     */
+    void captureLocalChanges();
+
+    /**
+     * Applies the updates that undo or redo an action of the local user and
+     * sends the result to the others. It must be called from the GUI thread
+     * while the image is locked.
+     */
+    void applyLocalUpdates(const QVector<KisCollaborationUpdate> &updates, const QString &actionName);
+
 Q_SIGNALS:
     /// The client has received the shared document, the session is active now
     void sigDocumentReceived(KisDocument *document);
@@ -124,6 +147,11 @@ private Q_SLOTS:
 
 private:
     void welcomeJoiningPeers(const QByteArray &documentData);
+    void captureChangesLocked(KisCollaborationActionDataSP action, bool checkContent, const QString &actionName);
+    void flushQueuedChanges();
+    void handleChange(KisCollaborationChange *change, KisCollaborationActionDataSP action, const QString &actionName);
+    void sendUpdate(const KisCollaborationUpdate &update);
+    void installUndoStore();
     void closeConnections();
     void endWhenReceivedUpdatesApplied();
     void endSession();

@@ -91,14 +91,15 @@ KRITAUI_EXPORT QMap<int, int> deviceFrames(KisPaintDeviceSP device);
 KRITAUI_EXPORT bool loadDocument(KisDocument *document, const QByteArray &data);
 
 /**
- * Saves \p node without its children into a .kra file in memory.
+ * Saves \p node without its children into a .kra file in memory. The node
+ * may be removed from \p image already.
  *
  * @param workDocument a temporary document to do the work in. It should
  *        live as long as the session: every deleted document releases the
  *        memory pools of the tiles, which is not safe while other images
  *        are being updated.
  */
-KRITAUI_EXPORT QByteArray serializeNode(KisNodeSP node, KisDocument *workDocument);
+KRITAUI_EXPORT QByteArray serializeNode(KisNodeSP node, KisImageSP image, KisDocument *workDocument);
 
 /**
  * Loads the node with \p uuid from the data written by serializeNode().

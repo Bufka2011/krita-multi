@@ -54,6 +54,13 @@ struct KRITAUI_EXPORT KisCollaborationUpdate
     struct NodeContent {
         QUuid uuid;
         QByteArray data;
+
+        /**
+         * The pixels of the replaced node are kept, the data may have older
+         * ones. Used only when the user undoes a change of the content, it
+         * is not sent to the others.
+         */
+        bool keepCurrentPixels {false};
     };
 
     struct Tile {

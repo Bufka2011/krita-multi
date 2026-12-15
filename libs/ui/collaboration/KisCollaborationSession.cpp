@@ -8,10 +8,13 @@
 
 #include <QDataStream>
 #include <QHash>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QSet>
 #include <QMap>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QThread>
 
 #include <klocalizedstring.h>
 #include <kundo2stack.h>
@@ -25,6 +28,7 @@
 #include "KisCollaborationConnection.h"
 #include "KisCollaborationProtocol.h"
 #include "KisCollaborationSynchronizer.h"
+#include "KisCollaborationUndoStore.h"
 #include "KisCollaborationUpdate.h"
 #include "KisCollaborationUtils.h"
 
@@ -38,6 +42,11 @@ struct IncomingUpdate {
     quint32 authorId;
     quint32 sequence;
     KisCollaborationUpdate update;
+};
+
+struct QueuedChange {
+    KisCollaborationChange change;
+    KisCollaborationActionDataSP action;
 };
 
 QColor peerColor(quint32 peerId)
@@ -107,9 +116,17 @@ struct KisCollaborationSession::Private
     QString password;
 
     QPointer<KisDocument> document;
-    KisCollaborationSynchronizer *synchronizer {nullptr};
+    QSharedPointer<KisCollaborationSynchronizer> synchronizer;
     bool synchronizedStateIsReady {false};
     bool isSynchronizing {false};
+
+    /**
+     * The changes captured in the threads of the strokes, they are sent from
+     * the GUI thread, and the actions whose changes are not captured yet
+     */
+    QMutex queueMutex;
+    QList<QueuedChange> queuedChanges;
+    QList<KisCollaborationActionDataSP> awaitingActions;
 
     bool undoStackChanged {false};
     int lastUndoIndex {0};
@@ -186,8 +203,15 @@ bool KisCollaborationSession::startHosting(KisDocument *document, quint16 port, 
     m_d->password = password;
 
     m_d->document = document;
-    m_d->synchronizer = new KisCollaborationSynchronizer(document, this);
+    m_d->synchronizer.reset(new KisCollaborationSynchronizer(document), &QObject::deleteLater);
     setParent(document);
+
+    /**
+     * The older commands cannot be undone once the others change the image,
+     * see KisCollaborationActionCommand
+     */
+    document->undoStack()->clear();
+    installUndoStore();
 
     connect(document, SIGNAL(destroyed(QObject*)), SLOT(slotDocumentDestroyed()));
     connect(document->undoStack(), SIGNAL(indexChanged(int)), SLOT(slotUndoIndexChanged(int)));
@@ -458,8 +482,9 @@ void KisCollaborationSession::slotMessageReceived(const QByteArray &message)
 
         m_d->localId = localId;
         m_d->document = document;
-        m_d->synchronizer = new KisCollaborationSynchronizer(document, this);
+        m_d->synchronizer.reset(new KisCollaborationSynchronizer(document), &QObject::deleteLater);
         setParent(document);
+        installUndoStore();
 
         /**
          * The synchronized state is the state of the received document. It
@@ -627,35 +652,19 @@ bool KisCollaborationSession::synchronize()
         m_d->synchronizer->resetSynchronizedState();
         m_d->synchronizedStateIsReady = true;
         m_d->undoStackChanged = false;
+
+        // the changes made so far are a part of the shared document
+        QMutexLocker locker(&m_d->queueMutex);
+        Q_FOREACH (KisCollaborationActionDataSP action, m_d->awaitingActions) {
+            action->touchesSynchronizedState = true;
+        }
+        m_d->awaitingActions.clear();
     } else if (!m_d->isEnding) {
         const bool checkContent = m_d->undoStackChanged;
         m_d->undoStackChanged = false;
 
-        KisCollaborationUpdate update = m_d->synchronizer->captureChanges(checkContent);
+        captureChangesLocked(KisCollaborationActionDataSP(), checkContent, m_d->actionName);
         failedNodes = m_d->synchronizer->takeFailedNodes();
-
-        if (!update.isEmpty()) {
-            update.actionName = m_d->actionName;
-
-            if (m_d->isHost) {
-                if (update.hasStructure) {
-                    m_d->synchronizer->addStructureSnapshot(&update);
-                }
-
-                const QByteArray message = createMessage(Update, HostPeerId, quint32(0), update.serialize());
-
-                Q_FOREACH (quint32 peerId, m_d->welcomedPeers) {
-                    m_d->connectionForPeer(peerId)->sendMessage(message);
-                }
-            } else {
-                const quint32 sequence = m_d->nextSequence++;
-                m_d->synchronizer->addPendingUpdate(update, sequence);
-
-                const QByteArray message = createMessage(Update, sequence, update.serialize());
-
-                m_d->hostConnection->sendMessage(message);
-            }
-        }
     }
 
     while (!m_d->incomingUpdates.isEmpty()) {
@@ -665,11 +674,11 @@ bool KisCollaborationSession::synchronize()
             if (incoming.authorId == m_d->localId) {
                 m_d->synchronizer->confirmPendingUpdates(incoming.sequence);
             }
-            m_d->synchronizer->applyUpdate(incoming.update, m_d->peerName(incoming.authorId));
+            m_d->synchronizer->applyUpdate(incoming.update, KisCollaborationSynchronizer::RemoteUpdate);
             continue;
         }
 
-        m_d->synchronizer->applyUpdate(incoming.update, m_d->peerName(incoming.authorId));
+        m_d->synchronizer->applyUpdate(incoming.update, KisCollaborationSynchronizer::RemoteUpdate);
 
         // the others get the update in the order the host has applied it
         KisCollaborationUpdate relayedUpdate = incoming.update;
@@ -712,6 +721,176 @@ bool KisCollaborationSession::synchronize()
     }
 
     return true;
+}
+
+void KisCollaborationSession::captureActionChanges(KisCollaborationActionDataSP action)
+{
+    if (QThread::currentThread() != thread()) {
+        /**
+         * A stroke has just finished and adds its command from its own
+         * thread. No other stroke can change the image at this moment.
+         */
+        if (m_d->synchronizedStateIsReady && !m_d->isEnding) {
+            QueuedChange queued;
+            queued.change = m_d->synchronizer->captureChanges(true);
+            queued.action = action;
+
+            QMutexLocker locker(&m_d->queueMutex);
+            m_d->queuedChanges.append(queued);
+        } else {
+            QMutexLocker locker(&m_d->queueMutex);
+            m_d->awaitingActions.append(action);
+        }
+
+        QMetaObject::invokeMethod(this, "slotRequestSynchronization", Qt::QueuedConnection);
+        return;
+    }
+
+    KisImageSP image;
+    if (m_d->document) {
+        image = m_d->document->image();
+    }
+
+    if (image && m_d->synchronizedStateIsReady && !m_d->isEnding && !m_d->isSynchronizing &&
+        image->tryBarrierLock()) {
+
+        m_d->isSynchronizing = true;
+        captureChangesLocked(action, true, m_d->actionName);
+        m_d->isSynchronizing = false;
+
+        image->unlock();
+        return;
+    }
+
+    // the image is busy, the changes are captured with the next synchronization
+    {
+        QMutexLocker locker(&m_d->queueMutex);
+        m_d->awaitingActions.append(action);
+    }
+    slotRequestSynchronization();
+}
+
+void KisCollaborationSession::captureLocalChanges()
+{
+    if (!m_d->synchronizedStateIsReady || m_d->isEnding || m_d->isSynchronizing) return;
+
+    m_d->isSynchronizing = true;
+    captureChangesLocked(KisCollaborationActionDataSP(), true, m_d->actionName);
+    m_d->isSynchronizing = false;
+}
+
+void KisCollaborationSession::applyLocalUpdates(const QVector<KisCollaborationUpdate> &updates,
+                                                const QString &actionName)
+{
+    const bool canSend = m_d->synchronizedStateIsReady && !m_d->isEnding && !m_d->isSynchronizing;
+
+    if (canSend) {
+        m_d->isSynchronizing = true;
+
+        // the changes made before belong to their own actions
+        captureChangesLocked(KisCollaborationActionDataSP(), true, m_d->actionName);
+    }
+
+    Q_FOREACH (const KisCollaborationUpdate &update, updates) {
+        m_d->synchronizer->applyUpdate(update, KisCollaborationSynchronizer::LocalUpdate);
+    }
+
+    if (canSend) {
+        KisCollaborationChange change = m_d->synchronizer->captureChanges(true);
+        handleChange(&change, KisCollaborationActionDataSP(), actionName);
+
+        m_d->isSynchronizing = false;
+    }
+}
+
+void KisCollaborationSession::captureChangesLocked(KisCollaborationActionDataSP action,
+                                                   bool checkContent,
+                                                   const QString &actionName)
+{
+    flushQueuedChanges();
+
+    KisCollaborationChange change = m_d->synchronizer->captureChanges(checkContent);
+
+    QList<KisCollaborationActionDataSP> awaitingActions;
+    {
+        QMutexLocker locker(&m_d->queueMutex);
+        awaitingActions.swap(m_d->awaitingActions);
+    }
+
+    /**
+     * The changes of the actions added while the image was busy cannot be
+     * told apart, they are undone with the last one of them
+     */
+    if (!action && !awaitingActions.isEmpty()) {
+        action = awaitingActions.last();
+    }
+    Q_FOREACH (KisCollaborationActionDataSP awaitingAction, awaitingActions) {
+        awaitingAction->touchesSynchronizedState = true;
+    }
+
+    handleChange(&change, action, actionName);
+}
+
+void KisCollaborationSession::flushQueuedChanges()
+{
+    QList<QueuedChange> queuedChanges;
+    {
+        QMutexLocker locker(&m_d->queueMutex);
+        queuedChanges.swap(m_d->queuedChanges);
+    }
+
+    for (int i = 0; i < queuedChanges.size(); i++) {
+        handleChange(&queuedChanges[i].change, queuedChanges[i].action, m_d->actionName);
+    }
+}
+
+void KisCollaborationSession::handleChange(KisCollaborationChange *change,
+                                           KisCollaborationActionDataSP action,
+                                           const QString &actionName)
+{
+    m_d->synchronizer->saveNodes(change);
+
+    if (action) {
+        action->touchesSynchronizedState |= change->touchesSynchronizedState;
+
+        if (!change->forward.isEmpty()) {
+            action->forward.append(change->forward);
+            action->reverse.append(change->reverse);
+        }
+    }
+
+    if (!change->forward.isEmpty()) {
+        KisCollaborationUpdate update = change->forward;
+        update.actionName = actionName;
+        sendUpdate(update);
+    }
+}
+
+void KisCollaborationSession::sendUpdate(const KisCollaborationUpdate &update)
+{
+    if (m_d->isHost) {
+        KisCollaborationUpdate snapshotUpdate = update;
+        if (snapshotUpdate.hasStructure) {
+            m_d->synchronizer->addStructureSnapshot(&snapshotUpdate);
+        }
+
+        const QByteArray message = createMessage(Update, HostPeerId, quint32(0), snapshotUpdate.serialize());
+
+        Q_FOREACH (quint32 peerId, m_d->welcomedPeers) {
+            m_d->connectionForPeer(peerId)->sendMessage(message);
+        }
+    } else if (m_d->hostConnection) {
+        const quint32 sequence = m_d->nextSequence++;
+        m_d->synchronizer->addPendingUpdate(update, sequence);
+
+        m_d->hostConnection->sendMessage(createMessage(Update, sequence, update.serialize()));
+    }
+}
+
+void KisCollaborationSession::installUndoStore()
+{
+    m_d->document->image()->setUndoStore(
+        new KisCollaborationUndoStore(m_d->document, m_d->synchronizer, this));
 }
 
 void KisCollaborationSession::welcomeJoiningPeers(const QByteArray &documentData)
@@ -767,7 +946,28 @@ void KisCollaborationSession::endSession()
         m_d->document->undoStack()->disconnect(this);
         if (m_d->document->image()) {
             m_d->document->image()->disconnect(this);
+
+            KisCollaborationUndoStore *undoStore =
+                dynamic_cast<KisCollaborationUndoStore*>(m_d->document->image()->undoStore());
+            if (undoStore) {
+                undoStore->detachSession();
+            }
         }
+    }
+
+    // the actions whose changes are not captured are not undone anymore
+    {
+        QMutexLocker locker(&m_d->queueMutex);
+        Q_FOREACH (KisCollaborationActionDataSP action, m_d->awaitingActions) {
+            action->touchesSynchronizedState = true;
+        }
+        Q_FOREACH (const QueuedChange &queued, m_d->queuedChanges) {
+            if (queued.action) {
+                queued.action->touchesSynchronizedState = true;
+            }
+        }
+        m_d->awaitingActions.clear();
+        m_d->queuedChanges.clear();
     }
 
     if (wasActive) {

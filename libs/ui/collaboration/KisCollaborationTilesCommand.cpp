@@ -31,47 +31,21 @@ KisCollaborationTilesCommand::KisCollaborationTilesCommand(KisNodeSP node,
     m_dataManager = m_frameId >= 0 ?
         m_device->framesInterface()->frameDataManager(m_frameId) :
         m_device->dataManager();
-
-    m_oldOffset = m_frameId >= 0 ?
-        m_device->framesInterface()->frameOffset(m_frameId) :
-        m_device->offset();
 }
 
 KisCollaborationTilesCommand::~KisCollaborationTilesCommand()
 {
-    if (m_memento) {
-        m_dataManager->purgeHistory(m_memento);
-    }
 }
 
 void KisCollaborationTilesCommand::redo()
 {
-    if (m_firstRedo) {
-        m_firstRedo = false;
+    writeTiles();
 
-        m_memento = m_dataManager->getMemento();
-        writeTiles();
-        m_dataManager->commit();
-
-        // the pixels now live in the tiles history
-        m_tiles.tiles.clear();
-    } else {
-        m_dataManager->rollforward(m_memento);
-    }
+    // the pixels are not needed anymore
+    m_tiles.tiles.clear();
 
     if (m_frameId >= 0) {
         setOffset(m_tiles.offset);
-    }
-
-    notifyChanged();
-}
-
-void KisCollaborationTilesCommand::undo()
-{
-    m_dataManager->rollback(m_memento);
-
-    if (m_frameId >= 0) {
-        setOffset(m_oldOffset);
     }
 
     notifyChanged();
