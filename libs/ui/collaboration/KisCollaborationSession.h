@@ -8,9 +8,13 @@
 #define KISCOLLABORATIONSESSION_H
 
 #include <QColor>
+#include <QHash>
+#include <QImage>
 #include <QObject>
+#include <QPair>
 #include <QPointer>
 #include <QPointF>
+#include <QRegion>
 #include <QScopedPointer>
 
 #include <kritaui_export.h>
@@ -18,6 +22,7 @@
 #include "KisCollaborationActionCommand.h"
 
 class KisDocument;
+class KisCollaborationConnection;
 struct KisCollaborationChange;
 
 /**
@@ -38,12 +43,36 @@ class KRITAUI_EXPORT KisCollaborationSession : public QObject
 {
     Q_OBJECT
 public:
+    /// The size of a StrokePreviewTile in image pixels
+    static const int StrokePreviewTileSize = 256;
+
+    /**
+     * A square piece of the image with the latest pixels of the strokes
+     * another user is still painting. The pixels replace the pixels of
+     * the image, the transparent ones show the canvas background.
+     */
+    struct StrokePreviewTile {
+        /// the image area of the tile
+        QRect rect;
+        /// the image pixels of the tile covered by the strokes
+        QRegion coverage;
+        /// sRGB pixels in QImage::Format_ARGB32_Premultiplied
+        QImage image;
+        /// the number of the latest stroke painted on the tile
+        quint32 stroke {0};
+    };
+
+    /// the tiles by their column and row
+    typedef QHash<QPair<int, int>, StrokePreviewTile> StrokePreviewTiles;
+
     struct Peer {
         quint32 id {0};
         QString name;
         QColor color;
         bool cursorVisible {false};
         QPointF cursorPosition;
+        /// the strokes being painted
+        StrokePreviewTiles strokePreview;
     };
 
 public:
@@ -93,6 +122,13 @@ public:
     void setCursor(const QPointF &position, bool visible);
 
     /**
+     * Tells if the user is pressing a mouse or pen button on the canvas.
+     * The strokes painted meanwhile are shown to the others while they
+     * are being painted, not only when they are finished.
+     */
+    void setPainting(bool painting);
+
+    /**
      * Sends the local changes and applies the remote ones right away
      * if the image is idle. Normally it happens automatically, the
      * function is mostly useful for testing.
@@ -129,6 +165,9 @@ Q_SIGNALS:
     void sigPeersChanged();
     void sigCursorsChanged();
 
+    /// The strokes the other users are painting have changed
+    void sigStrokePreviewsChanged();
+
     /// The session has ended, \p reason is empty if it was ended by the user
     void sigSessionEnded(const QString &reason);
 
@@ -141,6 +180,8 @@ private Q_SLOTS:
     void slotConnectionClosed(const QString &errorString);
     void slotUndoIndexChanged(int index);
     void slotRequestSynchronization();
+    void slotImageUpdated(const QRect &rect);
+    void slotClearFinishedStrokePreviews();
     void slotSynchronize();
     void slotSendCursor();
     void slotDocumentDestroyed();
@@ -151,6 +192,14 @@ private:
     void flushQueuedChanges();
     void handleChange(KisCollaborationChange *change, KisCollaborationActionDataSP action, const QString &actionName);
     void sendUpdate(const KisCollaborationUpdate &update);
+    QList<quint32> strokePreviewTargets() const;
+    KisCollaborationConnection *connectionForTarget(quint32 peerId) const;
+    QByteArray createStrokePreviewMessage(const QRegion &region) const;
+    void sendStrokePreview();
+    void sendStrokePreviewEnd();
+    void receiveStrokePreview(quint32 authorId, const QByteArray &previewData);
+    void receiveStrokePreviewEnd(quint32 authorId, quint32 stroke);
+    void finishStrokePreview(quint32 authorId, quint32 stroke);
     void installUndoStore();
     void closeConnections();
     void endWhenReceivedUpdatesApplied();

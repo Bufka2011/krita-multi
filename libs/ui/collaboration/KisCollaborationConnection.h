@@ -41,6 +41,9 @@ public:
 
     bool isConnected() const;
 
+    /// @return the number of bytes not written to the network yet
+    qint64 pendingBytes() const;
+
     QString peerAddress() const;
 
     /**

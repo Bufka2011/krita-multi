@@ -51,6 +51,11 @@ bool KisCollaborationConnection::isConnected() const
     return m_socket->state() == QAbstractSocket::ConnectedState;
 }
 
+qint64 KisCollaborationConnection::pendingBytes() const
+{
+    return m_socket->bytesToWrite();
+}
+
 QString KisCollaborationConnection::peerAddress() const
 {
     return m_socket->peerAddress().toString();

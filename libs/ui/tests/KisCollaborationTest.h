@@ -33,6 +33,9 @@ private Q_SLOTS:
     void testVectorLayer();
     void testAnimationFrames();
     void testCursors();
+    void testStrokePreview();
+    void testStrokePreviewTransparency();
+    void testStrokePreviewOfNextStroke();
     void testLeave();
     void testDisconnectWithQueuedUpdates();
     void testLeaveWithQueuedUpdates();

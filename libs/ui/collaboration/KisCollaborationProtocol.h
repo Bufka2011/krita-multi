@@ -22,7 +22,7 @@ namespace KisCollaborationProtocol
 {
 
 /// Increase every time the format of any message changes
-const quint32 Version = 1;
+const quint32 Version = 2;
 
 const quint16 DefaultPort = 47474;
 
@@ -43,7 +43,20 @@ enum MessageType : quint8 {
     /// host -> clients: quint32 authorId, quint32 sequence, QByteArray update
     Update,
     /// client -> host and host -> clients: quint32 peerId, bool visible, QPointF imagePos
-    Cursor
+    Cursor,
+    /**
+     * client -> host and host -> clients: quint32 peerId, quint32 stroke,
+     * quint32 count, then for every patch QRect imageRect, QSize size,
+     * QByteArray pixels. The pixels are compressed QImage::Format_ARGB32
+     * data in sRGB, they replace the image pixels to show a stroke still
+     * being painted. The strokes of a user have increasing numbers.
+     */
+    StrokePreview,
+    /**
+     * client -> host and host -> clients: quint32 peerId, quint32 stroke,
+     * the stroke and the ones before it have been sent as Updates
+     */
+    StrokePreviewEnd
 };
 
 }

@@ -10,6 +10,8 @@
 #include <QPainter>
 #include <QPainterPath>
 
+#include "canvas/kis_canvas_widget_base.h"
+#include "kis_config.h"
 #include "kis_coordinates_converter.h"
 #include "KisView.h"
 
@@ -23,6 +25,10 @@ KisCollaborationCursorsDecoration::KisCollaborationCursorsDecoration(QPointer<Ki
     // the cursors are painted above the other decorations
     setPriority(100);
     setVisible(true);
+
+    KisConfig cfg(true);
+    m_checkersBrush = QBrush(KisCanvasWidgetBase::createCheckersImage());
+    m_scrollCheckers = cfg.scrollCheckers();
 }
 
 KisCollaborationCursorsDecoration::~KisCollaborationCursorsDecoration()
@@ -38,6 +44,40 @@ void KisCollaborationCursorsDecoration::drawDecoration(QPainter &gc, const QRect
 
     KisCollaborationSession *session = KisCollaborationSession::sessionForDocument(view()->document());
     if (!session) return;
+
+    const QList<KisCollaborationSession::Peer> peers = session->peers();
+
+    /**
+     * The strokes the others are still painting replace the pixels of the
+     * image, the transparent ones show the canvas background like the image
+     */
+    QTransform checkersTransform;
+    QPointF checkersOrigin;
+    QPolygonF checkersPolygon;
+    converter->getQPainterCheckersInfo(&checkersTransform, &checkersOrigin, &checkersPolygon, m_scrollCheckers);
+
+    const QTransform imageToWidget = converter->imageToWidgetTransform();
+
+    Q_FOREACH (const KisCollaborationSession::Peer &peer, peers) {
+        Q_FOREACH (const KisCollaborationSession::StrokePreviewTile &tile, peer.strokePreview) {
+            gc.save();
+
+            gc.setTransform(imageToWidget);
+            gc.setClipRegion(tile.coverage, Qt::IntersectClip);
+
+            gc.setTransform(checkersTransform);
+            gc.setPen(Qt::NoPen);
+            gc.setBrush(m_checkersBrush);
+            gc.setBrushOrigin(checkersOrigin);
+            gc.drawPolygon(checkersPolygon);
+
+            gc.setTransform(imageToWidget);
+            gc.setRenderHint(QPainter::SmoothPixmapTransform);
+            gc.drawImage(tile.rect, tile.image);
+
+            gc.restore();
+        }
+    }
 
     const qreal thickness = decorationThickness();
 
@@ -55,7 +95,7 @@ void KisCollaborationCursorsDecoration::drawDecoration(QPainter &gc, const QRect
 
     const QFontMetricsF metrics(gc.font());
 
-    Q_FOREACH (const KisCollaborationSession::Peer &peer, session->peers()) {
+    Q_FOREACH (const KisCollaborationSession::Peer &peer, peers) {
         if (!peer.cursorVisible) continue;
 
         const QPointF position = converter->imageToWidget(peer.cursorPosition);
